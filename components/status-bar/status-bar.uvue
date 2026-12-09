@@ -1,0 +1,18 @@
+<template>
+	<!-- 跨端状态栏占位：高度取自 uni.getWindowInfo().statusBarHeight（四端均有值），
+		替代 var(--status-bar-height) CSS 变量（小程序/鸿蒙端确定性不足）。
+		H5 端无状态栏概念，值为 0，不占高度 -->
+	<view class="status-bar" :style="{ height: h + 'px' }"></view>
+</template>
+
+<script setup>
+	import { ref } from 'vue'
+
+	const h = ref(uni.getWindowInfo().statusBarHeight || 0)
+</script>
+
+<style>
+	.status-bar {
+		width: 100%;
+	}
+</style>

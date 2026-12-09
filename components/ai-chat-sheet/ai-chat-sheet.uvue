@@ -1,0 +1,715 @@
+<template>
+	<!-- AI 对话框：底部弹层（约屏高 80%），不离开当前页面。
+		头部（头像/模型状态/清空/关闭）+ 消息气泡区 + 快捷问题 + 输入栏 + 免责小字。
+		回复走真实 Agent（common/ai-agent.js）。气泡角色用 v-if 分支区分（蒸汽模式
+		v-for 动态 class/style 不可靠）；用户气泡渐变为预生成 PNG（tools/gen-ai-bubble-bg.ps1） -->
+	<view class="chat-root">
+		<view class="mask" @click="onClose"></view>
+		<view class="sheet" :style="{ height: sheetHeight + 'px' }">
+			<view class="sh-head">
+				<view class="sh-avatar"><image class="sh-avatar-img" src="/static/ai/icon-ai-float-zh2.png" mode="aspectFit"></image></view>
+				<view class="sh-name-col">
+					<text class="sh-name">记账AI·安月</text>
+					<view class="sh-sub"><view class="sh-sub-dot"></view><text class="sh-sub-t">{{ activeModelText }}</text></view>
+				</view>
+				<view class="sh-act sh-act--clear" hover-class="sh-act--hover" :hover-stay-time="80" @click="onClear">
+					<text class="sh-act-clear-t">清空</text>
+				</view>
+				<view class="sh-act sh-act--close" hover-class="sh-act--hover" :hover-stay-time="80" @click="onClose">
+					<text class="sh-act-close-t">✕</text>
+				</view>
+			</view>
+
+			<!-- 免责提示固定在顶部：不随消息滚动，始终可见 -->
+			<text class="chat-tip">内容由 AI 生成，仅供参考</text>
+
+			<scroll-view class="msgs" direction="vertical" :show-scrollbar="false" :scroll-top="scrollTop" :scroll-into-view="scrollInto">
+				<view
+					v-for="m in chatMessages"
+					:key="m.id"
+					:id="'msg-' + m.id"
+					class="msg-row"
+					:style="{ justifyContent: m.role === 'me' ? 'flex-end' : 'flex-start' }"
+				>
+					<view v-if="m.role === 'me'" class="bubble-me" hover-class="bubble-hover" :hover-stay-time="80" @longpress="onCopyMessage(m)">
+						<image class="bubble-me-bg" src="/static/ai/bubble-me-bg.png" mode="scaleToFill"></image>
+						<view class="bubble-me-body"><text class="bubble-t bubble-t--me">{{ m.text }}</text></view>
+					</view>
+					<view v-else class="bubble-ai" :style="bubbleStyle(m)" hover-class="bubble-hover" :hover-stay-time="80" @longpress="onCopyMessage(m)"><md-view :text="m.text"></md-view></view>
+				</view>
+				<!-- Agent 运行状态：思考中 / 正在查账单（三点呼吸动效）。
+					 流式打印开始后由 chatStreaming 隐藏状态气泡 -->
+				<view v-if="agentRunning && pendingDraft === null && !chatStreaming" class="msg-row">
+					<view class="bubble-status">
+						<text class="bubble-status-t">{{ statusText }}</text>
+						<view class="tdots"><view class="tdot tdot-1"></view><view class="tdot tdot-2"></view><view class="tdot tdot-3"></view></view>
+					</view>
+				</view>
+				<!-- 记账确认卡：Agent 生成草稿后展示，用户确认才写入 -->
+				<view v-if="pendingDraft !== null" class="cc">
+					<text class="cc-title">确认记账</text>
+					<view class="cc-row">
+						<text class="cc-k">分类</text>
+						<text class="cc-v">{{ pendingDraft.name }}</text>
+					</view>
+					<view class="cc-row">
+						<text class="cc-k">金额</text>
+						<text class="cc-v cc-v--amt">{{ amountText(pendingDraft.amount) }}</text>
+					</view>
+					<view class="cc-row">
+						<text class="cc-k">日期</text>
+						<text class="cc-v">{{ pendingDraft.date }}</text>
+					</view>
+					<view v-if="pendingDraft.note !== ''" class="cc-row">
+						<text class="cc-k">备注</text>
+						<text class="cc-v">{{ pendingDraft.note }}</text>
+					</view>
+					<view class="cc-actions">
+						<view class="cc-btn cc-btn--cancel" hover-class="cc-btn--hover" :hover-stay-time="80" @click="resolveConfirm(false)">
+							<text class="cc-btn-t cc-btn-t--cancel">取消</text>
+						</view>
+						<view class="cc-btn cc-btn--ok" hover-class="cc-btn--hover" :hover-stay-time="80" @click="resolveConfirm(true)">
+							<text class="cc-btn-t cc-btn-t--ok">确认记账</text>
+						</view>
+					</view>
+				</view>
+				<!-- 底部留白：避免最后一条回复贴住下方快捷问题（小程序端 scroll-view 末项 margin 会被裁掉） -->
+				<view class="msgs-tail"></view>
+			</scroll-view>
+
+			<view class="chips">
+				<view class="qchip" hover-class="qchip--hover" :hover-stay-time="80" @click="quickAsk('本月收支')">
+					<view class="qchip-dot qchip-dot--green"></view>
+					<text class="qchip-t">本月收支</text>
+				</view>
+				<view class="qchip" hover-class="qchip--hover" :hover-stay-time="80" @click="quickAsk('帮我记一笔')">
+					<view class="qchip-dot qchip-dot--violet"></view>
+					<text class="qchip-t">帮我记一笔</text>
+				</view>
+				<view class="qchip" hover-class="qchip--hover" :hover-stay-time="80" @click="quickAsk('省钱建议')">
+					<view class="qchip-dot qchip-dot--amber"></view>
+					<text class="qchip-t">省钱建议</text>
+				</view>
+				<view class="qchip" hover-class="qchip--hover" :hover-stay-time="80" @click="quickAsk('本月账单明细')">
+					<view class="qchip-dot qchip-dot--pink"></view>
+					<text class="qchip-t">账单问答</text>
+				</view>
+			</view>
+
+			<view class="input-bar" :style="inputBarStyle">
+				<input
+					class="chat-input"
+					v-model="draft"
+					placeholder="问问你账单里的任何事…"
+					placeholder-style="color:#A9A6BF"
+					confirm-type="send"
+					@confirm="onSend"
+				/>
+				<view class="send" hover-class="send--hover" :hover-stay-time="80" @click="onSend">
+					<image class="send-img" src="/static/ai/icon-send.png" mode="aspectFit"></image>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	import { ref, watch, computed, onUnmounted } from 'vue'
+	import { activeModel } from '@/common/ai-config.js'
+	import { chatMessages, clearChat, chatStreaming } from '@/common/ai-chat.js'
+	import { runAgent, agentRunning } from '@/common/ai-agent.js'
+	import { hasTable, hasCharts } from '@/common/markdown.js'
+
+	// #ifdef MP-WEIXIN
+	import { safeAreaBottomPx } from '@/common/utils.js'
+	// #endif
+
+	// 头部副标题：当前生效模型（主模型），未配置时兜底提示
+	const activeModelText = computed(() => (activeModel.value != null ? activeModel.value.model + ' · 在线' : 'AI 模式 · 在线'))
+
+	const emit = defineEmits(['close'])
+
+	const win = uni.getWindowInfo()
+	const sheetHeight = Math.round(win.windowHeight * 0.8)
+
+	// 输入栏底部安全区（仅微信小程序）：同 pill-tab-bar，CSS 变量在小程序端不可靠，按机型内联补
+	// #ifdef MP-WEIXIN
+	const inputBarStyle = computed(() => {
+		// 取不到安全区时返回空对象，回落到下方 MP-WEIXIN 样式块里的 env(safe-area-inset-bottom)
+		const b = safeAreaBottomPx()
+		return b > 0 ? { paddingBottom: 16 + b + 'px' } : {}
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	const inputBarStyle = computed(() => ({}))
+	// #endif
+
+	// 含表格的回复气泡放宽到消息区可用宽度：逐笔明细是 4 列，默认 280px 放不下。
+	// 28px 是 .msgs 的左右内边距；平板等宽屏下封顶 560px（用户气泡走渐变 PNG 类，不需要内联样式）
+	const tableBubbleMax = Math.min(Math.round(win.windowWidth - 28), 560)
+	const bubbleStyle = (m) => {
+		if (m.role !== 'me' && (hasTable(m.text) || hasCharts(m.text))) return { maxWidth: tableBubbleMax + 'px' }
+		return {}
+	}
+
+	const draft = ref('')
+	// 新消息落到列表后滚到底部（99999 让 scroll-view 吸底，两个值交替保证重复触发也生效）
+	const scrollTop = ref(0)
+	const scrollToBottom = () => {
+		setTimeout(() => {
+			scrollTop.value = scrollTop.value === 99999 ? 99998 : 99999
+		}, 80)
+	}
+	// 偏高的回复（明细表格 / 长文本）改为滚到该消息顶部：吸底只会看到表格末尾，看不到开头的汇总行。
+	// 消息不足一屏时滚到末尾自然停在底部，与吸底等效
+	const scrollInto = ref('')
+	const isTallReply = (m) => m.role !== 'me' && (hasTable(m.text) || hasCharts(m.text) || String(m.text == null ? '' : m.text).split('\n').length > 22)
+	watch(
+		() => chatMessages.value.length,
+		() => {
+			const list = chatMessages.value
+			const last = list[list.length - 1]
+			if (last != null && isTallReply(last)) {
+				setTimeout(() => {
+					scrollInto.value = 'msg-' + last.id
+				}, 80)
+				return
+			}
+			scrollToBottom()
+		}
+	)
+
+	// 流式打印时文本持续变长：跟随吸底（120ms 节流，避免每个 delta 都触发滚动）
+	let streamScrollTimer = 0
+	watch(
+		() => {
+			const list = chatMessages.value
+			return list.length > 0 ? String(list[list.length - 1].text).length : 0
+		},
+		() => {
+			if (!chatStreaming.value || streamScrollTimer !== 0) return
+			streamScrollTimer = setTimeout(() => {
+				streamScrollTimer = 0
+				scrollToBottom()
+			}, 120)
+		}
+	)
+
+	// ===== Agent 运行状态 =====
+	const statusText = ref('')
+
+	// 记账确认：Agent 生成草稿后调用，展示确认卡；用户点确认才写入
+	const pendingDraft = ref(null)
+	let pendingResolve = null
+
+	const amountText = (n) => '¥' + Number(n).toFixed(2)
+
+	const confirmBill = (d) => {
+		return new Promise((resolve) => {
+			pendingDraft.value = d
+			pendingResolve = resolve
+			scrollToBottom()
+		})
+	}
+
+	const resolveConfirm = (ok) => {
+		const r = pendingResolve
+		pendingResolve = null
+		pendingDraft.value = null
+		if (r != null) r(ok === true)
+	}
+
+	// 关闭/卸载时取消待确认（避免 Agent 一直等待）
+	const cancelPending = () => {
+		if (pendingResolve != null) resolveConfirm(false)
+	}
+	onUnmounted(() => {
+		cancelPending()
+	})
+
+	// 长按消息复制原文（Markdown 源码一并复制）：setClipboardData 默认自带「已复制」提示，这里只兜底失败
+	const onCopyMessage = (m) => {
+		uni.setClipboardData({
+			data: String(m.text == null ? '' : m.text),
+			fail: () => {
+				uni.showToast({ title: '复制失败', icon: 'none' })
+			}
+		})
+	}
+
+	const send = (q) => {
+		const text = String(q == null ? '' : q).trim()
+		if (text === '' || agentRunning.value) return
+		statusText.value = '正在思考…'
+		runAgent(text, {
+			onStatus: (st) => {
+				statusText.value = st === 'querying' ? '正在查询账单…' : (st === 'confirming' ? '等待确认记账…' : '正在思考…')
+			},
+			onFailover: (model) => {
+				uni.showToast({ title: '主模型不可用，已切换到 ' + model, icon: 'none' })
+			},
+			confirm: confirmBill,
+			onDone: () => {
+				statusText.value = ''
+			},
+			onError: () => {
+				statusText.value = ''
+			}
+		})
+	}
+
+	const onClose = () => {
+		cancelPending()
+		emit('close')
+	}
+	const onClear = () => {
+		if (agentRunning.value) {
+			uni.showToast({ title: '请等待本轮回答完成', icon: 'none' })
+			return
+		}
+		clearChat()
+		statusText.value = ''
+	}
+	const quickAsk = (q) => send(q)
+	const onSend = () => {
+		if (agentRunning.value) return
+		const text = draft.value
+		draft.value = ''
+		send(text)
+	}
+</script>
+
+<style>
+	.chat-root {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 40;
+	}
+
+	.mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: rgba(30, 20, 60, 0.45);
+	}
+
+	.sheet {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-color: #FBFAFE;
+		border-radius: 24px 20px 0 0;
+		flex-direction: column;
+		overflow: hidden;
+		box-shadow: 0 -8px 26px rgba(30, 20, 60, 0.18);
+	}
+
+	/* 头部 */
+	.sh-head {
+		height: 54px;
+		background-color: #FFFFFF;
+		flex-direction: row;
+		align-items: center;
+		padding-left: 16px;
+		padding-right: 12px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F1EEFA;
+	}
+
+	.sh-avatar {
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+		background-color: #F1EBFF;
+		align-items: center;
+		justify-content: center;
+		margin-right: 10px;
+	}
+
+	.sh-avatar-img {
+		width: 26px;
+		height: 26px;
+	}
+
+	.sh-name-col {
+		flex: 1;
+	}
+
+	.sh-name {
+		font-size: 15px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.sh-sub {
+		margin-top: 2px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.sh-sub-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: 3px;
+		background-color: #2BC48A;
+		margin-right: 4px;
+	}
+
+	.sh-sub-t {
+		font-size: 10px;
+		color: #2BC48A;
+	}
+
+	/* 头部按钮：淡紫实底触点（32px 高），清空为胶囊、关闭为圆钮 */
+	.sh-act {
+		height: 32px;
+		border-radius: 16px;
+		background-color: #F1EBFF;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sh-act--clear {
+		width: 52px;
+		margin-right: 8px;
+	}
+
+	.sh-act--close {
+		width: 32px;
+	}
+
+	.sh-act--hover {
+		opacity: 0.6;
+	}
+
+	.sh-act-clear-t {
+		font-size: 12px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+
+	.sh-act-close-t {
+		font-size: 14px;
+		color: #6D3AF0;
+	}
+
+	/* 消息区 */
+	.msgs {
+		flex: 1;
+		padding-left: 14px;
+		padding-right: 14px;
+		padding-top: 14px;
+	}
+
+	.msg-row {
+		flex-direction: row;
+		margin-bottom: 12px;
+	}
+
+	/* 滚动区末尾留白：小程序端最后一条的 margin 不算进滚动高度，用实体块兜底 */
+	.msgs-tail {
+		height: 8px;
+	}
+
+	/* AI 气泡：白底描边 + 轻投影，左下角收小一圈指向来源 */
+	.bubble-ai {
+		max-width: 280px;
+		background-color: #FFFFFF;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #EFE9F8;
+		border-radius: 16px 16px 16px 4px;
+		padding: 10px 12px;
+		box-shadow: 0 2px 8px rgba(87, 60, 160, 0.05);
+	}
+
+	/* 用户气泡：渐变为预生成 PNG（蒸汽模式不支持 CSS 渐变），绝对定位铺满、文字盖在上层 */
+	.bubble-me {
+		max-width: 280px;
+		position: relative;
+		border-radius: 16px 16px 4px 16px;
+	}
+
+	.bubble-me-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.bubble-me-body {
+		padding: 10px 14px;
+	}
+
+	.bubble-t {
+		font-size: 13px;
+		line-height: 19px;
+	}
+
+	.bubble-t--me {
+		color: #FFFFFF;
+	}
+
+	.bubble-hover {
+		opacity: 0.7;
+	}
+
+	/* Agent 运行状态气泡：白底灰字 + 三点呼吸动效 */
+	.bubble-status {
+		background-color: #FFFFFF;
+		border-radius: 16px;
+		padding: 8px 12px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.bubble-status-t {
+		font-size: 12px;
+		color: #8B88A6;
+	}
+
+	.tdots {
+		flex-direction: row;
+		margin-left: 8px;
+	}
+
+	.tdot {
+		width: 5px;
+		height: 5px;
+		border-radius: 3px;
+		background-color: #C4B2F7;
+		margin-right: 3px;
+		animation-name: tdot-blink;
+		animation-duration: 0.9s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.tdot-1 {
+		animation-delay: 0s;
+	}
+
+	.tdot-2 {
+		animation-delay: 0.15s;
+	}
+
+	.tdot-3 {
+		animation-delay: 0.3s;
+	}
+
+	@keyframes tdot-blink {
+		0% {
+			opacity: 0.25;
+		}
+
+		50% {
+			opacity: 1;
+		}
+
+		100% {
+			opacity: 0.25;
+		}
+	}
+
+	/* 记账确认卡 */
+	.cc {
+		margin: 4px 14px 10px;
+		background-color: #FFFFFF;
+		border-radius: 16px;
+		padding: 14px 14px 12px;
+		box-shadow: 0 6px 18px rgba(87, 60, 160, 0.1);
+	}
+
+	.cc-title {
+		font-size: 14px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.cc-row {
+		margin-top: 9px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.cc-k {
+		width: 44px;
+		font-size: 12px;
+		color: #8B88A6;
+	}
+
+	.cc-v {
+		flex: 1;
+		font-size: 13px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	.cc-v--amt {
+		color: #6D3AF0;
+	}
+
+	.cc-actions {
+		margin-top: 14px;
+		flex-direction: row;
+	}
+
+	.cc-btn {
+		flex: 1;
+		height: 40px;
+		border-radius: 20px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cc-btn--cancel {
+		background-color: #F4F1FC;
+		margin-right: 10px;
+	}
+
+	.cc-btn--ok {
+		background-color: #6D3AF0;
+		box-shadow: 0 4px 10px rgba(109, 58, 240, 0.28);
+	}
+
+	.cc-btn--hover {
+		opacity: 0.8;
+	}
+
+	.cc-btn-t {
+		font-size: 14px;
+		font-weight: 700;
+	}
+
+	.cc-btn-t--cancel {
+		color: #6E6B85;
+	}
+
+	.cc-btn-t--ok {
+		color: #FFFFFF;
+	}
+
+	/* 快捷问题 */
+	.chips {
+		flex-direction: row;
+		padding-left: 14px;
+		padding-right: 14px;
+		padding-top: 10px;
+		padding-bottom: 8px;
+	}
+
+	.qchip {
+		flex: 1;
+		height: 30px;
+		padding-left: 6px;
+		padding-right: 6px;
+		border-radius: 15px;
+		background-color: #F1EBFF;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		margin-right: 6px;
+	}
+
+	.qchip--hover {
+		opacity: 0.6;
+	}
+
+	.qchip-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 3px;
+		margin-right: 4px;
+	}
+
+	.qchip-dot--green {
+		background-color: #2BC48A;
+	}
+
+	.qchip-dot--violet {
+		background-color: #6D3AF0;
+	}
+
+	.qchip-dot--amber {
+		background-color: #FF9F43;
+	}
+
+	.qchip-dot--pink {
+		background-color: #F472B6;
+	}
+
+	.qchip-t {
+		font-size: 11px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+
+	.chat-tip {
+		text-align: center;
+		font-size: 10px;
+		color: #B9B6CC;
+		padding-top: 8px;
+		padding-bottom: 6px;
+	}
+
+	/* 输入栏：底部留出全面屏手势条安全区 */
+	.input-bar {
+		background-color: #FFFFFF;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: #F1EEFA;
+		flex-direction: row;
+		align-items: center;
+		padding-left: 12px;
+		padding-right: 12px;
+		padding-top: 10px;
+		padding-bottom: calc(16px + var(--uni-safe-area-inset-bottom));
+	}
+
+	/* #ifdef MP-WEIXIN */
+	/* 同 pill-tab-bar：小程序端 CSS 变量取不到，用机型安全区环境变量兜底 */
+	.input-bar {
+		padding-bottom: calc(16px + env(safe-area-inset-bottom));
+	}
+	/* #endif */
+
+	.chat-input {
+		flex: 1;
+		height: 40px;
+		border-radius: 24px;
+		background-color: #F7F5FC;
+		padding-left: 14px;
+		padding-right: 14px;
+		font-size: 13px;
+		color: #232238;
+	}
+
+	.send {
+		width: 40px;
+		height: 40px;
+		border-radius: 24px;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+		margin-left: 8px;
+		box-shadow: 0 4px 10px rgba(109, 58, 240, 0.3);
+	}
+
+	.send--hover {
+		opacity: 0.8;
+	}
+
+	/* 发送纸飞机：预生成 PNG（tools/gen-send-icon.ps1），替代文字箭头 */
+	.send-img {
+		width: 20px;
+		height: 20px;
+	}
+</style>

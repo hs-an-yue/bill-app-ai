@@ -1,0 +1,193 @@
+<template>
+	<view class="page">
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<status-bar />
+
+		<!-- 顶部栏：左「返回」文字，标题居中（height / line-height 锁 44px，纵向必定对齐） -->
+		<view class="nav">
+			<view class="nav-side nav-side--back" hover-class="nav-side--hover" :hover-stay-time="80" @click="onClose">
+				<text class="nav-back-text">返回</text>
+			</view>
+			<text class="nav-title">{{ title }}</text>
+			<view class="nav-side nav-side--pad"></view>
+		</view>
+
+		<scroll-view class="doc-scroll" direction="vertical" :show-scrollbar="false">
+			<view class="doc">
+				<!-- 头部：文档标题 + 更新时间 -->
+				<view class="doc-hd">
+					<text class="doc-title">{{ title }}</text>
+					<text class="doc-updated">更新于 {{ updated }}</text>
+				</view>
+
+				<!-- 正文：白卡内逐节排列，标题加粗、正文浅灰 -->
+				<view class="card">
+					<view v-for="(sec, index) in sections" :key="index" class="sec" :class="{ 'sec--last': index === sections.length - 1 }">
+						<text class="sec-h">{{ sec.h }}</text>
+						<text class="sec-p">{{ sec.p }}</text>
+					</view>
+				</view>
+
+				<text class="doc-foot">{{ foot }}</text>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup>
+	import { docs } from '@/common/docs.js'
+
+	// 文档页：?type=manual 使用手册 / ?type=agreement 用户协议 / ?type=privacy 隐私政策，三份共用一个排版。
+	// 文案在 common/docs.js；协议两份正式上线前替换为法务确认版
+	const DEFAULT_FOOT = '如对本文档有疑问，可通过「关于 - 意见反馈」联系我们'
+	const title = ref('')
+	const updated = ref('')
+	const sections = ref([])
+	const foot = ref(DEFAULT_FOOT)
+
+	onLoad((options) => {
+		const get = (k) => (options instanceof Map ? options.get(k) : options ? options[k] : '')
+		const t = get('type')
+		// 按字面量取键（与原来一致），避免动态索引在类型检查下的风险
+		const doc = t === 'manual' ? docs.manual : (t === 'privacy' ? docs.privacy : docs.agreement)
+		title.value = doc.title
+		updated.value = doc.updated
+		sections.value = doc.sections
+		foot.value = doc.foot != null && doc.foot !== '' ? doc.foot : DEFAULT_FOOT
+	})
+
+	const onClose = () => {
+		uni.navigateBack()
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+
+	/* 顶部栏 */
+	.nav {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-side {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.nav-side--hover {
+		opacity: 0.45;
+	}
+
+	.nav-side--back {
+		width: 72px;
+		align-items: flex-start;
+	}
+
+	.nav-back-text {
+		height: 44px;
+		line-height: 44px;
+		margin-left: 16px;
+		font-size: 15px;
+		font-weight: 500;
+		color: #232238;
+	}
+
+	.nav-side--pad {
+		width: 72px;
+	}
+
+	.nav-title {
+		flex: 1;
+		height: 44px;
+		line-height: 44px;
+		text-align: center;
+		font-size: 17px;
+		font-weight: 600;
+		color: #1A1B2E;
+	}
+
+	.doc-scroll {
+		flex: 1;
+	}
+
+	.doc {
+		padding: 10px 16px 28px;
+	}
+
+	/* 文档头 */
+	.doc-hd {
+		padding-top: 4px;
+		padding-left: 4px;
+	}
+
+	.doc-title {
+		font-size: 22px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	.doc-updated {
+		margin-top: 6px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	/* 正文白卡 */
+	.card {
+		margin-top: 16px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 6px 18px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.sec {
+		padding-top: 16px;
+		padding-bottom: 16px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F7F5FC;
+	}
+
+	.sec--last {
+		border-bottom-width: 0;
+	}
+
+	.sec-h {
+		font-size: 15px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	/* 条款正文：行高放宽，长段落可读性优先 */
+	.sec-p {
+		margin-top: 8px;
+		font-size: 13px;
+		line-height: 22px;
+		color: #6E6B85;
+	}
+
+	.doc-foot {
+		margin-top: 18px;
+		text-align: center;
+		font-size: 11px;
+		color: #B9B6CC;
+	}
+</style>

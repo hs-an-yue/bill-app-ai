@@ -1,0 +1,227 @@
+<template>
+	<view class="ptb" :style="ptbStyle">
+		<!-- 白色胶囊：选中的 tab 显示「实心图标 + 文字」横排，未选中只留细线图标 -->
+		<view class="ptb-pill" :style="pillStyle">
+			<view v-for="(tab, index) in tabs" :key="tab.key" class="ptb-item" @click="onTap(index)">
+				<view class="ptb-ic" :class="{ 'ptb-ic--pop': popIndex === index }" :style="icStyle">
+					<!-- 只放一张图，选中时直接切换 src（细线稿 ↔ 实心）。
+						不用两张图叠透明度过渡：快速连点时过渡被打断，透明度可能停在 0，图标就"消失"了 -->
+					<image
+						class="ptb-img"
+						:src="index === current && tab.activeIcon ? tab.activeIcon : tab.icon"
+						mode="aspectFit"
+						:style="icImgStyle"
+					></image>
+				</view>
+				<!-- 文字在图标下方：选中的深黑加粗，未选中的灰色 -->
+				<text class="ptb-label" :class="{ 'ptb-label--dim': index !== current }" :style="labelStyle">{{ tab.text }}</text>
+			</view>
+		</view>
+		<!-- 独立的紫色圆形按钮：白色 AI 星芒图标（预生成 PNG），点击抛 fab 事件由页面决定行为 -->
+		<view class="ptb-fab" :style="fabStyle" @click="onFab">
+			<image :style="fabImgStyle" src="/static/tabbar/fab-ai.png" mode="aspectFit"></image>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	// #ifdef MP-WEIXIN
+	import { safeAreaBottomPx } from '@/common/utils.js'
+	// #endif
+	// tabs: [{ key: 'home', text: '首页', icon: '/static/tabbar/home.png', activeIcon: '/static/tabbar/home-active.png' }]
+	// icon 是细线稿（未选中），activeIcon 是实心图标（选中），text 只在选中时显示在图标右侧
+	const props = defineProps({
+		tabs: { type: Array, required: true },
+		// 当前选中的下标
+		current: { type: Number, default: 0 },
+		// tab 栏可用的宽度（px），决定整体大小；不传时取当前窗口宽度
+		width: { type: Number, default: 0 }
+	})
+	const emit = defineEmits(['change', 'fab'])
+
+	// 整体大小跟着宽度等比缩放：以 390 宽的手机为基准，小屏最多缩到 0.88 倍，
+	// 大屏最多放大到 1.12 倍。再宽的平板、PC 窗口不再放大，tab 栏就不会显得很大
+	const BASE_WIDTH = 390
+	const MIN_SCALE = 0.88
+	const MAX_SCALE = 1.12
+	// 390 宽时的尺寸：胶囊高（用户调定的值）、图标边长、文字字号、
+	// 紫色圆钮直径、圆钮与胶囊的间距、圆钮内 AI 星芒图标的边长
+	const PILL_HEIGHT = 60
+	const IC = 20
+	const LABEL_SIZE = 10
+	const FAB = 60
+	const FAB_GAP = 14
+	const FAB_IC = 30
+
+	const windowWidth = ref(uni.getWindowInfo().windowWidth)
+	const scale = computed(() => {
+		const width = props.width > 0 ? props.width : windowWidth.value
+		return Math.min(MAX_SCALE, Math.max(MIN_SCALE, width / BASE_WIDTH))
+	})
+	const px = (base) => Math.round(base * scale.value) + 'px'
+
+	// 底部安全区（仅微信小程序）：样式里的 calc(19px + var(--uni-safe-area-inset-bottom)) 在小程序端
+	// 会因 CSS 变量未注入而整条失效（padding 归零，tab 栏贴死屏幕底）。双层兜底：
+	// 内联只在取到安全区（>0）时生效，取不到时回落到下方样式块里的 env()。其他平台走原样式
+	// #ifdef MP-WEIXIN
+	const ptbStyle = computed(() => {
+		// 取不到安全区时返回空对象，回落到下方 MP-WEIXIN 样式块里的 env(safe-area-inset-bottom)
+		const b = safeAreaBottomPx()
+		return b > 0 ? { paddingBottom: 19 + b + 'px' } : {}
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	const ptbStyle = computed(() => ({}))
+	// #endif
+
+	// 缩放后的尺寸写进行内样式；胶囊的圆角取高度的一半，两端就是半圆
+	const pillStyle = computed(() => {
+		const height = Math.round(PILL_HEIGHT * scale.value)
+		return {
+			height: height + 'px',
+			borderRadius: height / 2 + 'px',
+			boxShadow: '0 ' + px(4) + ' ' + px(8) + ' rgba(87, 60, 160, 0.12)'
+		}
+	})
+	const icStyle = computed(() => ({ width: px(IC), height: px(IC) }))
+	const icImgStyle = computed(() => ({ width: px(IC), height: px(IC) }))
+	const labelStyle = computed(() => ({ fontSize: px(LABEL_SIZE), lineHeight: px(14), marginTop: px(2) }))
+	const fabStyle = computed(() => {
+		const d = Math.round(FAB * scale.value)
+		return {
+			width: d + 'px',
+			height: d + 'px',
+			borderRadius: d / 2 + 'px',
+			marginLeft: px(FAB_GAP),
+			boxShadow: '0 ' + px(5) + ' ' + px(10) + ' rgba(109, 58, 240, 0.4)'
+		}
+	})
+	// 圆钮内的 AI 星芒图标：尺寸按缩放比例写进行内样式，flex 居中
+	const fabImgStyle = computed(() => ({ width: px(FAB_IC), height: px(FAB_IC) }))
+
+	// 点击切换后让新选中的图标弹一下；动画播完就清掉，下次再点还能重新触发
+	const popIndex = ref(-1)
+	let popTimer = 0
+
+	onUnmounted(() => {
+		clearTimeout(popTimer)
+	})
+
+	const onTap = (index) => {
+		if (index === props.current) return
+		popIndex.value = index
+		clearTimeout(popTimer)
+		popTimer = setTimeout(() => {
+			popIndex.value = -1
+		}, 360)
+		emit('change', index)
+	}
+
+	const onFab = () => {
+		emit('fab')
+	}
+</script>
+
+<style>
+	/* uvue 里 overflow 默认是 hidden，会裁掉胶囊和圆钮的投影，这里放开。
+		Android 蒸汽模式不支持 overflow，所以投影范围也刻意控制得比较近，
+		即使被裁切也看不出边界。背景显式声明为透明：周围的浅紫就是页面的渐变底透出来的。
+		胶囊和紫色圆钮横向排开，整体在剩余宽度里居中 */
+	.ptb {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-top: 8px;
+		padding-left: 24px;
+		padding-right: 24px;
+		padding-bottom: calc(19px + var(--uni-safe-area-inset-bottom));
+		overflow: visible;
+		background-color: transparent;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	/* 小程序端 --uni-safe-area-inset-bottom 取不到（上面的 calc 整条失效），
+	   用机型安全区环境变量兜底：全面屏机型 34px 左右，无指示条机型为 0 */
+	.ptb {
+		padding-bottom: calc(19px + env(safe-area-inset-bottom));
+	}
+	/* #endif */
+
+	/* #ifdef APP-HARMONY */
+	/* 鸿蒙端 ArkUI 页面本身已避让系统底部安全区，再叠加 var(--uni-safe-area-inset-bottom)
+	   等于重复留白，tab 栏距底偏高（Mate 90 Pro 模拟器实测）。这里改用固定小留白 */
+	.ptb {
+		padding-bottom: 12px;
+	}
+	/* #endif */
+
+	/* 胶囊：撑满剩余宽度，宽屏上最多 380；高度、圆角、投影按缩放比例写进行内样式。
+		底色半透明，垫 backdrop-filter 的模糊做毛玻璃效果（Android 蒸汽 5.25+ 支持） */
+	.ptb-pill {
+		flex: 1;
+		max-width: 380px;
+		flex-direction: row;
+		background-color: rgba(255, 255, 255, 0.8);
+		backdrop-filter: blur(16px);
+	}
+
+	/* 每个 tab 等分一行，图标和文字竖排居中 */
+	.ptb-item {
+		flex: 1;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ptb-ic {
+		position: relative;
+	}
+
+	.ptb-img {
+		position: absolute;
+		left: 0;
+		top: 0;
+	}
+
+	/* 文字标签：选中的紫色加粗（和选中的紫色图标同色），未选中的灰色。
+		蒸汽模式的过渡不支持 color，切换是瞬时的 */
+	.ptb-label {
+		color: #6D3AF0;
+		font-weight: 600;
+	}
+
+	.ptb-label--dim {
+		color: #9A97B0;
+		font-weight: 400;
+	}
+
+	/* 独立的紫色圆钮（FAB）：主题紫 #6D3AF0，直径、间距写进行内样式；
+	   内部是白色 AI 星芒 PNG（tools/gen-fab-icon.ps1），flex 居中 */
+	.ptb-fab {
+		position: relative;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* 切换时图标先放大再回落 */
+	.ptb-ic--pop {
+		animation-name: ptb-pop;
+		animation-duration: 0.32s;
+		animation-timing-function: ease-out;
+	}
+
+	@keyframes ptb-pop {
+		0% {
+			transform: scale(1);
+		}
+
+		40% {
+			transform: scale(1.14);
+		}
+
+		100% {
+			transform: scale(1);
+		}
+	}
+</style>

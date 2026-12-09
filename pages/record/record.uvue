@@ -1,0 +1,549 @@
+<template>
+	<view class="page">
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<!-- 自定义导航：状态栏占位 -->
+		<status-bar />
+
+		<!-- 顶部栏：左「返回」文字，标题居中。
+			「返回」和标题都设 height / line-height = 44px：字形被锁在 44px 行盒的垂直中线上，
+			不依赖 flex 对短文本盒的居中方式，两者必定同高 -->
+		<view class="nav">
+			<view class="nav-side nav-side--back" hover-class="nav-side--hover" :hover-stay-time="80" @click="onClose">
+				<text class="nav-back-text">返回</text>
+			</view>
+			<text class="nav-title">{{ editingId === '' ? '记一笔' : '编辑账单' }}</text>
+			<view class="nav-side nav-side--pad"></view>
+		</view>
+
+		<!-- 出账/入账切换：灰底轨道 + 白色选中胶囊，同账单页分段样式 -->
+		<view class="seg">
+			<view class="seg-item" :class="{ 'seg-on': type === 0 }" @click="setType(0)">
+				<text class="seg-t" :class="{ 'seg-t-on': type === 0 }">出账</text>
+			</view>
+			<view class="seg-item" :class="{ 'seg-on': type === 1 }" @click="setType(1)">
+				<text class="seg-t" :class="{ 'seg-t-on': type === 1 }">入账</text>
+			</view>
+		</view>
+
+		<!-- 金额卡：点金额唤起系统数字键盘（type=digit），日期/已选分类胶囊收在同一张卡里 -->
+		<view class="amt-card">
+			<view class="amt-row">
+				<text class="amt-cur">¥</text>
+				<input
+					class="amt-input"
+					type="digit"
+					:value="amtStr"
+					placeholder="0.00"
+					placeholder-style="color:#B9B6CC;font-weight:800;text-align:center"
+					@input="onAmtInput"
+					@blur="onAmtBlur"
+				/>
+			</view>
+			<view class="amt-split"></view>
+			<view class="meta-row">
+				<picker mode="date" :value="dateValue" @change="onDatePick">
+					<view class="meta-chip">
+					<image class="meta-cal" src="/static/record/icon-calendar.png" mode="aspectFit"></image>
+					<text class="meta-t">{{ dateLabel }}</text>
+				</view>
+				</picker>
+				<view class="meta-chip">
+					<image class="meta-ic" :src="selCat.icon"></image>
+					<text class="meta-t">{{ selCat.name }}</text>
+				</view>
+			</view>
+		</view>
+
+		<!-- 中部可滚动：备注 + 分类网格（小屏放不下时这里滚） -->
+		<scroll-view class="mid-scroll" direction="vertical" :show-scrollbar="false">
+			<view class="note-card">
+				<image class="note-ic" src="/static/record/icon-note.png" mode="aspectFit"></image>
+				<input
+					class="note-input"
+					v-model="remark"
+					:maxlength="30"
+					placeholder-style="color:#9A97B0"
+					placeholder="点击填写备注（如：和张三聚餐）"
+				/>
+			</view>
+			<text class="cats-title">分类</text>
+			<view class="cats-grid">
+				<view v-for="(c, index) in cats" :key="c.key" class="cat" hover-class="cat--hover" :hover-stay-time="80" @click="pickCat(c.key)">
+					<!-- 选中态只在外圈：3px 间距 + 2px 透明边框常驻占位，选中时仅边框染成主题紫，圆底保持浅色不变 -->
+					<view class="cat-ring" :class="{ 'cat-ring-on': selCatKey === c.key }">
+						<view class="cat-ic" :style="{ backgroundColor: c.tint }">
+							<image class="cat-img" :src="c.icon" mode="aspectFit"></image>
+						</view>
+					</view>
+					<text class="cat-name" :class="{ 'cat-name-on': selCatKey === c.key }">{{ c.name }}</text>
+				</view>
+			</view>
+		</scroll-view>
+
+		<!-- 底部保存栏：替代原键盘上的保存键，键盘弹出时 adjustResize 会把它顶到键盘上方 -->
+		<view class="save-bar">
+			<view class="save-btn" hover-class="save-btn--hover" :hover-stay-time="80" @click="onSave">
+				<text class="save-t">保存</text>
+			</view>
+		</view>
+		<view class="safe-bottom" :style="safeBottomStyle"></view>
+	</view>
+</template>
+
+<script setup>
+	import { catsOut, catsIn } from '@/common/cats.js'
+	import { billView, removeRowById, upsertRow, dayLabelOf } from '@/common/bills.js'
+	import { pad2, todayStr as getTodayStr } from '@/common/utils.js'
+	// #ifdef MP-WEIXIN
+	import { safeAreaBottomPx } from '@/common/utils.js'
+	// #endif
+
+	// 记一笔页：出账/入账 + 金额（系统数字键盘）+ 分类 + 备注 + 日期。
+	// 分类来自全局字典 common/cats.js（与账单页行图标共用一份），
+	// 接口就绪后改为服务端下发，本地仍按 key 兜底图标；
+	// 保存走本地落库（common/bills.js 的 upsertRow，storage 持久化），接口就绪后换成服务端提交
+	const type = ref(0) // 0 出账 / 1 入账
+
+	const cats = computed(() => (type.value === 0 ? catsOut : catsIn))
+	const selCatKey = ref('canyin')
+	const selCat = computed(() => cats.value.find((c) => c.key === selCatKey.value) || cats.value[0])
+
+	const setType = (v) => {
+		type.value = v
+		// 切换出入账后回到该组第一个分类
+		selCatKey.value = cats.value[0].key
+	}
+
+	// 选分类：模板内联赋值在 app-android 端不可靠，走方法
+	const pickCat = (key) => {
+		selCatKey.value = key
+	}
+
+	// 金额：type=digit 唤起系统键盘，输入时只留数字和一个小数点，
+	// 整数最多 8 位、小数最多 2 位；失焦时修掉「.5」「12.」这类残缺格式
+	const amtStr = ref('')
+	const onAmtInput = (e) => {
+		const raw = String((e.detail && e.detail.value) || '').replace(/[^\d.]/g, '')
+		if (raw === '') {
+			amtStr.value = ''
+			return
+		}
+		const parts = raw.split('.')
+		// 用 let：整数部分为空（如输入 .5）时要补 '0'，const 会在严格模式下抛 TypeError
+		let int = parts[0].slice(0, 8).replace(/^0+(?=\d)/, '')
+		if (parts.length === 1) {
+			amtStr.value = int
+			return
+		}
+		if (int === '') int = '0'
+		amtStr.value = int + '.' + parts.slice(1).join('').slice(0, 2)
+	}
+	const onAmtBlur = () => {
+		let v = amtStr.value
+		if (v === '' || v === '.') {
+			amtStr.value = ''
+			return
+		}
+		if (v.charAt(0) === '.') v = '0' + v
+		if (v.charAt(v.length - 1) === '.') v = v.slice(0, -1)
+		amtStr.value = v
+	}
+
+	// 日期：默认今天，picker 选择。label 与账单分组口径一致（今天/昨天/M月D日）
+	const todayStr = getTodayStr()
+	const dateValue = ref(todayStr)
+	const dateLabel = computed(() => dayLabelOf(dateValue.value))
+	const onDatePick = (e) => {
+		if (e.detail && e.detail.value) {
+			dateValue.value = String(e.detail.value)
+		}
+	}
+
+	// 备注：单行输入，直接用系统键盘
+	const remark = ref('')
+
+	// 从账单详情点「编辑」进来时带 editId 和预填数据；没有参数就是新增
+	const editingId = ref('')
+	onLoad((options) => {
+		const get = (k) => (options instanceof Map ? options.get(k) : options ? options[k] : '')
+		const t = get('type')
+		if (t === '1') type.value = 1
+		const k = get('key')
+		if (k) selCatKey.value = String(k)
+		const a = get('amount')
+		if (a) amtStr.value = String(a)
+		const r = get('remark')
+		if (r) remark.value = decodeURIComponent(String(r))
+		const d = get('date')
+		if (d) dateValue.value = String(d)
+		const id = get('editId')
+		if (id) editingId.value = String(id)
+	})
+
+	// 底部安全区垫高（仅微信小程序）：CSS 变量在小程序端不可靠，按机型内联给高度
+	// #ifdef MP-WEIXIN
+	const safeBottomStyle = computed(() => {
+		// 取不到安全区时返回空对象，回落到下方 MP-WEIXIN 样式块里的 env(safe-area-inset-bottom)
+		const b = safeAreaBottomPx()
+		return b > 0 ? { height: b + 'px' } : {}
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	const safeBottomStyle = computed(() => ({}))
+	// #endif
+
+	const onClose = () => {
+		uni.navigateBack()
+	}
+
+	// 保存：本地落库（upsertRow 写共享数据 + storage 持久化，重启不丢），并回到账单 tab 直接看到新记录。
+	// 编辑（带 editId）先按 id 从原分组移除——可能改了日期/类型/分类，再按新内容插入；
+	// 账单页初始年月指向新记录所在月（billView），接口就绪后把这一段换成服务端提交
+	const onSave = () => {
+		const amount = parseFloat(amtStr.value)
+		if (!amount || amount <= 0) {
+			uni.showToast({ title: '请输入金额', icon: 'none' })
+			return
+		}
+		const date = dateValue.value
+		const now = new Date()
+		const row = {
+			id: editingId.value === '' ? 'b' + Date.now() : editingId.value,
+			key: selCat.value.key,
+			name: selCat.value.name,
+			sub: remark.value.trim(),
+			amount: (type.value === 1 ? '+ ¥' : '− ¥') + amount.toFixed(2),
+			amt: amount,
+			income: type.value === 1,
+			time: date + ' ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds())
+		}
+		if (editingId.value !== '') removeRowById(editingId.value)
+		const parts = date.split('-')
+		billView.value = { year: parseInt(parts[0]), month: parseInt(parts[1]) }
+		upsertRow(row, date)
+		uni.showToast({ title: editingId.value === '' ? '记好了 ✓' : '已更新 ✓', icon: 'none' })
+		setTimeout(() => {
+			uni.reLaunch({ url: '/pages/index/index?tab=bill' })
+		}, 600)
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	/* 页面背景：预生成的渐变图，铺满整页（蒸汽模式不支持 CSS 渐变） */
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+
+	/* 顶部栏 */
+	.nav {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-side {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* 按下反馈：箭头淡出一点，点击时手上有反馈 */
+	.nav-side--hover {
+		opacity: 0.45;
+	}
+
+	/* 返回区固定 72px 宽、文字左边距 16px。用宽度 + 外边距而不是 padding：
+		宽高在这里直接决定标题的居中位置，不能被 box-sizing 的差异影响 */
+	.nav-side--back {
+		width: 72px;
+		align-items: flex-start;
+	}
+
+	.nav-back-text {
+		height: 44px;
+		line-height: 44px;
+		margin-left: 16px;
+		font-size: 15px;
+		font-weight: 500;
+		color: #232238;
+	}
+
+	/* 右侧等宽占位：和左边 72px 对称，保证标题相对整屏居中 */
+	.nav-side--pad {
+		width: 72px;
+	}
+
+	.nav-title {
+		flex: 1;
+		height: 44px;
+		line-height: 44px;
+		text-align: center;
+		font-size: 17px;
+		font-weight: 600;
+		color: #1A1B2E;
+	}
+
+	/* 出账/入账切换 */
+	.seg {
+		margin: 10px 16px 0;
+		height: 38px;
+		border-radius: 19px;
+		background-color: #EDE9F8;
+		flex-direction: row;
+		padding: 3px;
+	}
+
+	.seg-item {
+		flex: 1;
+		border-radius: 16px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.seg-on {
+		background-color: #FFFFFF;
+		box-shadow: 0 2px 6px rgba(87, 60, 160, 0.12);
+	}
+
+	.seg-t {
+		font-size: 13px;
+		color: #6E6B85;
+	}
+
+	.seg-t-on {
+		font-size: 13px;
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	/* 金额卡：金额 + 日期/分类胶囊收在同一张白卡里 */
+	.amt-card {
+		margin: 14px 16px 0;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 18px 16px 14px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.amt-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.amt-cur {
+		font-size: 22px;
+		font-weight: 700;
+		color: #1A1B2E;
+		margin-right: 6px;
+	}
+
+	/* 固定宽度 + 居中对齐：数字增减时整组不会左右跳动 */
+	.amt-input {
+		width: 232px;
+		height: 46px;
+		font-size: 34px;
+		font-weight: 800;
+		color: #1A1B2E;
+		text-align: center;
+	}
+
+	.amt-split {
+		margin-top: 14px;
+		height: 1px;
+		background-color: #F4F1FC;
+	}
+
+	/* 日期 / 已选分类小胶囊 */
+	.meta-row {
+		margin-top: 12px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.meta-chip {
+		height: 26px;
+		border-radius: 13px;
+		background-color: #FFFFFF;
+		padding-left: 10px;
+		padding-right: 10px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		margin-left: 5px;
+		margin-right: 5px;
+	}
+
+	.meta-ic {
+		width: 12px;
+		height: 12px;
+		margin-right: 5px;
+	}
+
+	.meta-cal {
+		width: 13px;
+		height: 13px;
+		margin-right: 5px;
+	}
+
+	.meta-t {
+		font-size: 11px;
+		color: #6E6B85;
+	}
+
+	/* 中部滚动区 */
+	.mid-scroll {
+		flex: 1;
+	}
+
+	/* 备注行 */
+	.note-card {
+		margin: 14px 16px 0;
+		background-color: #FFFFFF;
+		border-radius: 14px;
+		padding: 12px 14px;
+		flex-direction: row;
+		align-items: center;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.note-ic {
+		width: 15px;
+		height: 15px;
+		margin-right: 9px;
+	}
+
+	.note-input {
+		flex: 1;
+		height: 24px;
+		font-size: 13px;
+		color: #232238;
+	}
+
+	/* 分类网格 */
+	.cats-title {
+		margin: 16px 16px 0;
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	/* 分类网格：白底圆角卡（试改），与备注卡、金额卡同一套卡片语言 */
+	.cats-grid {
+		margin: 6px 16px 16px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 4px 4px 10px;
+		flex-direction: row;
+		flex-wrap: wrap;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.cat {
+		width: 25%;
+		align-items: center;
+		padding-top: 10px;
+		padding-bottom: 6px;
+	}
+
+	/* 选中光环：透明边框 + 2px 间距常驻占位，选中前后格子尺寸不变不跳动；
+		选中时只把外边框染成浅蓝，圆底保持各自浅色 */
+	.cat-ring {
+		padding: 2px;
+		border-width: 2px;
+		border-style: solid;
+		border-color: transparent;
+		border-radius: 32px;
+	}
+
+	.cat-ring-on {
+		border-color: #C4B2F7;
+	}
+
+	/* 选择器必须是单 class：蒸汽模式不支持后代/分组选择器 */
+	.cat-ic {
+		width: 56px;
+		height: 56px;
+		border-radius: 28px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cat-img {
+		width: 28px;
+		height: 28px;
+	}
+
+	.cat-name {
+		margin-top: 6px;
+		font-size: 11px;
+		color: #6E6B85;
+	}
+
+	.cat-name-on {
+		margin-top: 6px;
+		font-size: 11px;
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	/* 分类格子按下反馈：整格淡出一点 */
+	.cat--hover {
+		opacity: 0.6;
+	}
+
+	/* 底部保存栏 */
+	.save-bar {
+		background-color: #FFFFFF;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: #EFEBFA;
+		padding: 10px 16px;
+	}
+
+	.save-btn {
+		height: 48px;
+		border-radius: 24px;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 5px 10px rgba(109, 58, 240, 0.3);
+	}
+
+	/* 按下反馈：按钮加深一点 */
+	.save-btn--hover {
+		background-color: #5B2BD6;
+	}
+
+	.save-t {
+		font-size: 16px;
+		font-weight: 700;
+		color: #FFFFFF;
+	}
+
+	/* 底部安全区 */
+	.safe-bottom {
+		background-color: #FFFFFF;
+		height: var(--uni-safe-area-inset-bottom);
+	}
+
+	/* #ifdef MP-WEIXIN */
+	/* 小程序端 var(--uni-safe-area-inset-bottom) 取不到（height 归零），用机型安全区环境变量 */
+	.safe-bottom {
+		height: env(safe-area-inset-bottom);
+	}
+	/* #endif */
+</style>

@@ -1,0 +1,218 @@
+<template>
+	<!-- AI 悬浮球：始终显示，不随 AI 模式开关隐藏。
+		拖动时球心 1:1 跟手（全屏范围随便拖）；手一松必吸附到屏幕左/右两侧边缘
+		（高度保持松手位置），不会停留在屏幕中间。松手位置在边缘 ±60px 内则收成耳朵，
+		点耳朵恢复；点球体进入记一笔。位置/贴边侧持久化到 storage -->
+	<view
+		class="float-ball"
+		:style="posStyle"
+		@touchstart="onTouchStart"
+		@touchmove="onTouchMove"
+		@touchend="onTouchEnd"
+	>
+		<image class="float-img" :src="collapsed ? earIcon : ballIcon" mode="aspectFit"></image>
+	</view>
+</template>
+
+<script setup>
+	import { ref, computed, onUnmounted } from 'vue'
+
+	const emit = defineEmits(['open'])
+
+	// 页面启动时 onResize 还没触发，先传 0；组件回退到挂载时的窗口信息。
+	// 页面拿到真实尺寸后通过 prop 传下来，旋转/分屏/桌面窗口缩放时组件跟着重新吸附
+	const props = defineProps({
+		winWidth: { type: Number, default: 0 },
+		winHeight: { type: Number, default: 0 }
+	})
+
+	const ballIcon = '/static/ai/icon-ai-float-zh2.png'
+	const earIcon = '/static/ai/icon-ai-float-ear.png'
+
+	const win = uni.getWindowInfo()
+	const vw = computed(() => (props.winWidth > 0 ? props.winWidth : win.windowWidth))
+	const vh = computed(() => (props.winHeight > 0 ? props.winHeight : win.windowHeight))
+
+	// ===== 位置状态：松手必贴边（左/右两侧、任意高度），耳朵可贴边收起 =====
+	const left = ref(vw.value - 12 - 56) // 默认右缘
+	const top = ref(292)
+	const collapsed = ref(false)
+	const earSide = ref('right') // 收成耳朵时贴哪一侧
+
+	const wNow = () => (collapsed.value ? 20 : 56)
+	const hNow = () => (collapsed.value ? 48 : 56)
+	const clampX = (x) => Math.min(vw.value - wNow(), Math.max(0, x))
+	const clampY = (y) => Math.min(vh.value - hNow() - 8, Math.max(34, y))
+
+	try {
+		const savedLeft = parseFloat(uni.getStorageSync('aiFloatLeft'))
+		if (!isNaN(savedLeft)) left.value = clampX(savedLeft)
+		const savedTop = parseFloat(uni.getStorageSync('aiFloatTop'))
+		if (!isNaN(savedTop)) top.value = clampY(savedTop)
+		const savedEarSide = uni.getStorageSync('aiFloatEarSide')
+		if (savedEarSide === 'left' || savedEarSide === 'right') earSide.value = savedEarSide
+		// 启动时不恢复上次的收起状态：一律以悬浮球形态亮相，
+		// 否则用户只看到边缘小耳朵，会以为悬浮图标不见了。
+		// 上次贴在左缘的，小球也从左缘亮相；贴右缘的保持右缘
+		if (earSide.value === 'left') left.value = 12
+	} catch (e) {}
+
+	const persist = () => {
+		try {
+			uni.setStorageSync('aiFloatLeft', String(left.value))
+			uni.setStorageSync('aiFloatTop', String(top.value))
+			uni.setStorageSync('aiFloatEarSide', earSide.value)
+		} catch (e) {}
+	}
+
+	// 收起/展开（耳朵与球的尺寸、圆角都不同，全走行内样式）。
+	// 收成耳朵：按当前球心在左/右半屏吸附到对应侧边缘——
+	// 否则自动收纳会沿用展开球的停靠坐标（距边 68px），耳朵悬在内容区中间。
+	// 展开成球：把球贴回所在侧的 12px 边距内——否则从耳朵位置（贴边 3px）展开时，
+	// 56px 的球会有一半悬出屏幕外
+	const collapse = (v) => {
+		if (v) {
+			const center = left.value + 28
+			earSide.value = center * 2 > vw.value ? 'right' : 'left'
+			left.value = earSide.value === 'right' ? vw.value - 3 - 20 : 3
+		} else {
+			left.value = Math.min(Math.max(left.value, 12), vw.value - 12 - 56)
+		}
+		collapsed.value = v
+		persist()
+	}
+
+	// 视口尺寸变化（旋转/分屏/桌面窗口缩放）：把球重新夹进新视口，
+	// 耳朵贴回所在侧边缘——否则会沿用旧宽度算出的坐标，飘到屏幕外
+	watch([vw, vh], () => {
+		if (collapsed.value) {
+			left.value = earSide.value === 'right' ? vw.value - 3 - 20 : 3
+		} else {
+			left.value = Math.min(Math.max(left.value, 12), vw.value - 12 - 56)
+		}
+		top.value = clampY(top.value)
+	})
+
+	// ===== 自动收纳：贴边停靠后以悬浮球形态停留 2 秒，之后自动收成耳朵 =====
+	let autoTimer = 0
+	const cancelAutoCollapse = () => {
+		if (autoTimer != 0) {
+			clearTimeout(autoTimer)
+			autoTimer = 0
+		}
+	}
+	const scheduleAutoCollapse = () => {
+		cancelAutoCollapse()
+		if (collapsed.value) return
+		autoTimer = setTimeout(() => {
+			autoTimer = 0
+			if (!collapsed.value) collapse(true)
+		}, 2000)
+	}
+	onUnmounted(() => cancelAutoCollapse())
+
+	// 悬浮球始终显示（与 AI 模式开关无关）：挂载后以悬浮球形态亮相 → 2 秒后自动收起
+	scheduleAutoCollapse()
+
+	const posStyle = computed(() => {
+		return {
+			left: left.value + 'px',
+			top: top.value + 'px',
+			width: wNow() + 'px',
+			height: hNow() + 'px',
+			borderRadius: collapsed.value ? '10px' : '28px',
+			boxShadow: '0 6px 14px rgba(109, 58, 240, 0.45)'
+		}
+	})
+
+	// ===== 拖动：球心 1:1 跟手，松手停在原地 =====
+	let startX = 0
+	let startCenterX = 0
+	let startY = 0
+	let baseTop = 0
+	let moved = false
+
+	const firstTouch = (e) => {
+		const t = e.touches
+		if (t == null || t.length === 0) return null
+		return t[0]
+	}
+
+	const onTouchStart = (e) => {
+		const p = firstTouch(e)
+		if (p == null) return
+		cancelAutoCollapse()
+		startX = p.clientX
+		startY = p.clientY
+		baseTop = top.value
+		startCenterX = left.value + wNow() / 2
+		moved = false
+	}
+
+	const onTouchMove = (e) => {
+		const p = firstTouch(e)
+		if (p == null) return
+		const dx = p.clientX - startX
+		const dy = p.clientY - startY
+		if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true
+		top.value = clampY(baseTop + dy)
+		// 横向：球心跟手（限制在屏幕内）
+		let centerX = startCenterX + dx
+		centerX = Math.min(vw.value - wNow() / 2, Math.max(wNow() / 2, centerX))
+		left.value = centerX - wNow() / 2
+	}
+
+	const onTouchEnd = (e) => {
+		if (!moved) {
+			// 位移小于 6px 视为点按：球=进入记一笔；耳朵=展开成球
+			if (collapsed.value) {
+				collapse(false)
+				scheduleAutoCollapse()
+			} else {
+				cancelAutoCollapse()
+				emit('open')
+			}
+			return
+		}
+		const t = e.changedTouches
+		const p = t != null && t.length > 0 ? t[0] : null
+		const cx = p != null ? p.clientX : vw.value / 2
+		// 松手必贴边：按球心在左/右半屏吸附到对应侧边缘，高度保持松手时的位置。
+		// 若松手位置就在边缘附近（±60px），则更进一步收成耳朵贴边
+		const toRight = cx * 2 > vw.value
+		if (collapsed.value) {
+			// 耳朵松手：吸附回最近一侧边缘，保持收起
+			earSide.value = toRight ? 'right' : 'left'
+			left.value = earSide.value === 'right' ? vw.value - 3 - 20 : 3
+			persist()
+			return
+		}
+		if (toRight) {
+			left.value = vw.value - 12 - 56
+		} else {
+			left.value = 12
+		}
+		if (cx < 60 || cx > vw.value - 60) {
+			// 松手位置在边缘附近：直接收成耳朵贴边（collapse 内按球心贴对应侧）
+			collapse(true)
+			return
+		}
+		// 贴边停靠：以悬浮球形态停留 2 秒后自动收起
+		scheduleAutoCollapse()
+	}
+</script>
+
+<style>
+	.float-ball {
+		position: absolute;
+		z-index: 30;
+	}
+
+	.float-img {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+</style>

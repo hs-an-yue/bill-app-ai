@@ -1,0 +1,451 @@
+<template>
+	<scroll-view class="cfg-scroll" direction="vertical" :show-scrollbar="false">
+		<view class="cfg">
+			<!-- 标题行：和首页同一套大标题 -->
+			<view class="head">
+				<text class="title">配置</text>
+			</view>
+
+			<!-- 记账概览紫卡：渐变背景为预生成 PNG（蒸汽模式不支持 CSS 渐变），同首页紫卡做法。
+				三个数字由 common/bills.js 实时计算：增删账单后自动更新 -->
+			<view class="hero">
+				<image class="hero-bg" src="/static/home/hero-bg.png" mode="aspectFill"></image>
+				<view class="hero-body">
+					<text class="hero-k">记账概览</text>
+					<view class="hero-tiles">
+						<view class="hero-tile hero-tile--gap">
+							<text class="hero-num">{{ stats.days }}</text>
+							<text class="hero-ck">记账天数</text>
+						</view>
+						<view class="hero-tile hero-tile--gap">
+							<text class="hero-num">{{ stats.count }}</text>
+							<text class="hero-ck">记录笔数</text>
+						</view>
+						<view class="hero-tile">
+							<text class="hero-num hero-num--money">{{ stats.balanceText }}</text>
+							<text class="hero-ck">累计结余</text>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<!-- 记账模式：双模式小卡片，选中光环同记一笔分类语言。
+				状态在 common/ai-config.js 共享持久化：点「标准模式」直接切回并关闭 AI 能力；
+				点「AI模式」进入模型配置页（pages/ai-model），开启官方模型或保存自定义模型后返回自动亮起。
+				两卡写死、不走 v-for：避开蒸汽模式 v-for 动态 class 的安卓端渲染坑 -->
+			<view class="mode-card">
+				<view class="mode-cards">
+					<view class="mode-item mode-item--gap" :class="{ 'mode-item--on': appMode === 0 }" hover-class="mode-item--hover" :hover-stay-time="80" @click="setMode(0)">
+						<view class="mc-head">
+							<view class="mc-ic mc-ic--std">
+								<image class="mc-img" src="/static/mine/icon-mode-standard.png" mode="aspectFit"></image>
+							</view>
+							<text class="mc-name" :class="{ 'mc-name--std-on': appMode === 0 }">标准模式</text>
+						</view>
+						<text class="mc-desc mc-desc--first">手动记账</text>
+						<text class="mc-desc">手动存储，简单安心</text>
+					</view>
+					<view class="mode-item" :class="{ 'mode-item--on': appMode === 1 }" hover-class="mode-item--hover" :hover-stay-time="80" @click="setMode(1)">
+						<view class="mc-head">
+							<view class="mc-ic mc-ic--ai">
+								<image class="mc-img" src="/static/mine/icon-mode-ai.png" mode="aspectFit"></image>
+							</view>
+							<text class="mc-name" :class="{ 'mc-name--ai-on': appMode === 1 }">AI模式</text>
+						</view>
+						<text class="mc-desc mc-desc--first">智能记账</text>
+						<text class="mc-desc">自动识别，更懂收支</text>
+					</view>
+				</view>
+			</view>
+
+			<!-- 通用菜单：数据导出 / 关于记账 -->
+			<view class="menu">
+				<view v-for="(item, index) in menus" :key="index" class="mrow" :class="{ 'mrow--last': index === menus.length - 1 }" hover-class="mrow--hover" :hover-stay-time="80" @click="onMenu(item.label)">
+					<view class="mic" :style="{ backgroundColor: item.tint }">
+						<image class="mic-img" :src="item.icon" mode="aspectFit"></image>
+					</view>
+					<text class="mlb">{{ item.label }}</text>
+					<text class="msub">{{ item.sub }}</text>
+					<text class="marrow">›</text>
+				</view>
+			</view>
+
+			<text class="ver">记账小能手 · v{{ VERSION }}</text>
+		</view>
+	</scroll-view>
+</template>
+
+<script setup>
+	import { appMode, switchMode } from '@/common/ai-config.js'
+	import { VERSION } from '@/common/config.js'
+	import { billDays, clearBills, hasSnapshot, restoreSnapshot } from '@/common/bills.js'
+	import { exportBackup, pickAndRestore } from '@/common/backup.js'
+	import { formatMoney, toast } from '@/common/utils.js'
+
+	// 配置页：无登录体系、无用户管理，承载记账概览、模式切换、数据导出与关于入口。
+	// 菜单图标为预生成 PNG（tools/gen-menu-icons.ps1）：emoji 在安卓上渲染风格不统一，弃用
+	const menus = [
+		{ icon: '/static/mine/icon-backup.png', tint: '#FFF2DE', label: '备份数据', sub: 'JSON 文件' },
+		{ icon: '/static/mine/icon-restore.png', tint: '#E7F0FF', label: '恢复数据', sub: '' },
+		{ icon: '/static/mine/icon-trash.png', tint: '#FFE4E9', label: '清空数据', sub: '自动快照' },
+		{ icon: '/static/mine/icon-export.png', tint: '#E1F8EC', label: '数据导出', sub: 'Excel' },
+		{ icon: '/static/mine/icon-about.png', tint: '#F1E9FF', label: '关于记账', sub: 'v' + VERSION }
+	]
+
+	// 概览统计：遍历账单唯一数据源（common/bills.js），日期取 time 前 10 位去重计天数。
+	// 累计结余 = 总收入 − 总支出，可为负
+	const stats = computed(() => {
+		const seen = {}
+		let days = 0
+		let count = 0
+		let income = 0
+		let expense = 0
+		const list = billDays.value
+		for (let i = 0; i < list.length; i++) {
+			const rows = list[i].rows
+			for (let j = 0; j < rows.length; j++) {
+				const r = rows[j]
+				count++
+				const d = r.time.substring(0, 10)
+				if (!seen[d]) {
+					seen[d] = true
+					days++
+				}
+				if (r.income) income += r.amt
+				else expense += r.amt
+			}
+		}
+		const balance = income - expense
+		return {
+			days: days,
+			count: count,
+			balanceText: (balance < 0 ? '-¥' : '¥') + formatMoney(balance)
+		}
+	})
+
+	// 备份：生成 JSON 文件并走系统分享 / 微信发送
+	const doBackup = () => {
+		exportBackup((ok, msg) => {
+			toast(ok ? '备份文件已生成' : (msg || '备份失败'))
+		})
+	}
+
+	// 恢复：文件合并 / 文件覆盖 / 清空前快照
+	const doRestore = () => {
+		uni.showActionSheet({
+			itemList: ['从文件恢复（合并）', '从文件恢复（覆盖）', '恢复清空前快照'],
+			success: (res) => {
+				if (res.tapIndex === 2) {
+					if (!hasSnapshot()) {
+						toast('没有可恢复的快照')
+						return
+					}
+					uni.showModal({
+						title: '恢复快照',
+						content: '将用清空前的全部账单覆盖当前数据，确定恢复吗？',
+						confirmText: '恢复',
+						success: (r) => {
+							if (!r.confirm) return
+							const n = restoreSnapshot()
+							toast(n > 0 ? '已恢复 ' + n + ' 条记录' : '快照为空')
+						}
+					})
+					return
+				}
+				const mode = res.tapIndex === 0 ? 'merge' : 'replace'
+				const modeText = mode === 'merge' ? '合并（重复自动跳过）' : '覆盖（先清空当前数据）'
+				uni.showModal({
+					title: '从文件恢复',
+					content: '恢复方式：' + modeText + '。请选择备份 JSON 文件。',
+					confirmText: '选择文件',
+					success: (r) => {
+						if (!r.confirm) return
+						pickAndRestore(mode, (ok, msg) => {
+							toast(ok ? msg : (msg || '恢复失败'))
+						})
+					}
+				})
+			}
+		})
+	}
+
+	// 菜单点击：备份/恢复/清空/导出/关于
+	const onMenu = (label) => {
+		if (label === '备份数据') {
+			doBackup()
+		} else if (label === '恢复数据') {
+			doRestore()
+		} else if (label === '清空数据') {
+			uni.showModal({
+				title: '清空数据',
+				content: '将删除全部账单记录，清空前会自动保存一份快照（可在「恢复数据」中找回）；AI 模型配置不受影响。确定清空吗？',
+				confirmText: '清空',
+				confirmColor: '#F25555',
+				success: (res) => {
+					if (!res.confirm) return
+					clearBills()
+					toast('已清空，可通过「恢复数据」找回')
+				}
+			})
+		} else if (label === '数据导出') {
+			uni.navigateTo({ url: '/pages/export/export' })
+		} else if (label === '关于记账') {
+			uni.navigateTo({ url: '/pages/about/about' })
+		}
+	}
+
+	// 模式切换：状态在 common/ai-config.js 共享（模型配置页保存/删除模型后即时联动）。
+	// 点「标准模式」直接切回并关闭 AI 能力；点「AI模式」先进入模型配置页，
+	// 在配置页里「立即开启」官方模型或保存自定义模型后才真正开启（返回后此处自动亮起）
+	const setMode = (v) => {
+		if (v === 0) {
+			if (appMode.value === 0) return
+			switchMode(0)
+			uni.showToast({ title: '已切回标准模式', icon: 'none' })
+			return
+		}
+		uni.navigateTo({ url: '/pages/ai-model/ai-model' })
+	}
+</script>
+
+<style>
+	.cfg-scroll {
+		flex: 1;
+	}
+
+	.cfg {
+		padding: 20px 16px 20px;
+	}
+
+	.head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.title {
+		font-size: 22px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	/* 记账概览紫卡：高度固定，渐变图 aspectFill 铺满（圆角由容器的默认裁切实现），
+		比首页紫卡矮：只有标题行 + 三列统计 */
+	.hero {
+		margin-top: 18px;
+		height: 150px;
+		border-radius: 24px;
+		position: relative;
+	}
+
+	.hero-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.hero-body {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		padding: 18px 20px 16px;
+	}
+
+	.hero-k {
+		font-size: 13px;
+		color: rgba(255, 255, 255, 0.92);
+	}
+
+	/* 概览三块半透明白卡：数字居中，比竖线分栏更整、更接近参考图的软卡片语言 */
+	.hero-tiles {
+		flex-direction: row;
+		margin-top: 12px;
+	}
+
+	.hero-tile {
+		flex: 1;
+		background-color: rgba(255, 255, 255, 0.16);
+		border-radius: 14px;
+		padding: 12px 6px 11px;
+		align-items: center;
+	}
+
+	.hero-tile--gap {
+		margin-right: 8px;
+	}
+
+	.hero-num {
+		font-size: 19px;
+		font-weight: 800;
+		color: #FFFFFF;
+	}
+
+	/* 金额位数字长（如 ¥12,860.00），缩一号避免在窄屏换行 */
+	.hero-num--money {
+		font-size: 15px;
+	}
+
+	.hero-ck {
+		margin-top: 4px;
+		font-size: 11px;
+		color: rgba(255, 255, 255, 0.82);
+	}
+
+	/* 模式切换单元：独立白卡，同全局卡片语言 */
+	.mode-card {
+		margin-top: 16px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 14px 16px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.mode-cards {
+		flex-direction: row;
+	}
+
+	/* 模式小卡片：2px 透明边框常驻占位，选中只染边框和底色，尺寸不变不跳动（同记一笔分类选中光环） */
+	.mode-item {
+		flex: 1;
+		border-width: 2px;
+		border-style: solid;
+		border-color: transparent;
+		border-radius: 14px;
+		background-color: #F7F5FC;
+		padding: 12px 12px 10px;
+	}
+
+	.mode-item--gap {
+		margin-right: 10px;
+	}
+
+	.mode-item--on {
+		border-color: #C4B2F7;
+		background-color: #F1EBFF;
+	}
+
+	.mode-item--hover {
+		opacity: 0.6;
+	}
+
+	.mc-head {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.mc-ic {
+		width: 28px;
+		height: 28px;
+		border-radius: 9px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 6px;
+	}
+
+	.mc-ic--std {
+		background-color: #E7F0FF;
+	}
+
+	.mc-ic--ai {
+		background-color: #F1E9FF;
+	}
+
+	.mc-img {
+		width: 16px;
+		height: 16px;
+	}
+
+	.mc-name {
+		font-size: 13px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.mc-name--std-on {
+		color: #6D3AF0;
+	}
+
+	.mc-name--ai-on {
+		color: #8B5CF6;
+	}
+
+	.mc-desc {
+		font-size: 10px;
+		line-height: 15px;
+		color: #8B88A6;
+	}
+
+	.mc-desc--first {
+		margin-top: 6px;
+	}
+
+	/* 功能菜单卡 */
+	.menu {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 4px 16px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.mrow {
+		height: 56px;
+		flex-direction: row;
+		align-items: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F1EEFA;
+	}
+
+	.mrow--last {
+		border-bottom-width: 0;
+	}
+
+	.mrow--hover {
+		opacity: 0.6;
+	}
+
+	.mic {
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 12px;
+	}
+
+	.mic-img {
+		width: 20px;
+		height: 20px;
+	}
+
+	.mlb {
+		flex: 1;
+		font-size: 15px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	.msub {
+		font-size: 11px;
+		color: #9A97B0;
+		margin-right: 8px;
+	}
+
+	.marrow {
+		font-size: 14px;
+		color: #B9B6CC;
+	}
+
+	/* 版本号 */
+	.ver {
+		margin-top: 22px;
+		text-align: center;
+		font-size: 11px;
+		color: #B9B6CC;
+	}
+</style>

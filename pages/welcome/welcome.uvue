@@ -1,0 +1,108 @@
+<template>
+	<view class="page">
+		<!-- 页面背景：预生成的紫罗兰渐变 + 斜向光束（蒸汽模式不支持 CSS 渐变），铺满整屏。
+			page 底色用同色系兜底，图未加载完时不会闪白 -->
+		<image class="page-bg" src="/static/welcome/bg.png" mode="aspectFill"></image>
+		<!-- 品牌区：白色底 logo（白底紫字，在紫背景上对比干净）+ 应用名 + slogan -->
+		<view class="brand">
+			<image class="logo" src="/static/welcome/logo.png" mode="aspectFit"></image>
+			<text class="app-name">记账</text>
+			<text class="slogan">记一笔，生活更有条理</text>
+		</view>
+		<!-- 跳过按钮：右下角半透明白胶囊，点击或倒计时结束都进首页 -->
+		<view class="skip" hover-class="skip--hover" :hover-stay-time="80" @click="goIndex">
+			<text class="skip-text">{{ count }}s 跳过</text>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	// 欢迎页（启动页）：pages.json 的第一个页面（首项即启动页），每次打开 App 都先进本页，
+	// 倒计时 1 秒自动进首页，右下角可提前跳过。进首页用 reLaunch 清空页面栈，
+	// 之后系统返回键在首页即退出应用（App.uvue 的双击退出兜底）
+	const count = ref(1)
+	let timer = 0
+	let done = false
+
+	// 防重入：倒计时到点与手动点击可能先后触发，进一次就不再进
+	const goIndex = () => {
+		if (done) return
+		done = true
+		clearInterval(timer)
+		uni.reLaunch({ url: '/pages/index/index' })
+	}
+
+	timer = setInterval(() => {
+		count.value--
+		if (count.value <= 0) {
+			goIndex()
+		}
+	}, 1000)
+
+	onUnmounted(() => {
+		clearInterval(timer)
+	})
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #6D28D9;
+	}
+
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	/* 品牌区：占满页面后居中（view 默认纵向 flex） */
+	.brand {
+		flex: 1;
+		justify-content: center;
+		align-items: center;
+	}
+
+	.logo {
+		width: 112px;
+		height: 112px;
+	}
+
+	.app-name {
+		margin-top: 18px;
+		font-size: 30px;
+		font-weight: 800;
+		color: #FFFFFF;
+	}
+
+	.slogan {
+		margin-top: 8px;
+		font-size: 14px;
+		color: rgba(255, 255, 255, 0.8);
+	}
+
+	.skip {
+		position: absolute;
+		right: 16px;
+		/* 距底 44px：比原来的 56px 略低一点，视觉更靠近屏幕底缘 */
+		bottom: 44px;
+		height: 32px;
+		padding: 0 14px;
+		border-radius: 16px;
+		background-color: rgba(255, 255, 255, 0.22);
+		justify-content: center;
+		align-items: center;
+	}
+
+	.skip--hover {
+		background-color: rgba(255, 255, 255, 0.34);
+	}
+
+	.skip-text {
+		font-size: 13px;
+		color: #FFFFFF;
+	}
+</style>

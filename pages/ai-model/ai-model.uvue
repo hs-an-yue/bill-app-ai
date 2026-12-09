@@ -1,0 +1,1332 @@
+<template>
+	<view class="page">
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<status-bar />
+
+		<!-- 顶部栏：标题随视图切换（列表=AI 模型配置 / 表单=添加或编辑 / 详情=模型详情） -->
+		<view class="nav">
+			<view class="nav-side nav-side--back" hover-class="nav-side--hover" :hover-stay-time="80" @click="onBack">
+				<text class="nav-back-text">返回</text>
+			</view>
+			<text class="nav-title">{{ navTitle }}</text>
+			<view class="nav-side nav-side--pad"></view>
+		</view>
+
+		<scroll-view class="scroll" direction="vertical" :show-scrollbar="false">
+			<!-- ═══ 列表视图：AI 模式状态卡 + 主/备模型槽位 ═══ -->
+			<view v-if="view === 'list'" class="body">
+				<!-- 状态卡（紫渐变为预生成 PNG）：模式状态 + 生效模型 + 故障切换说明 + 整宽模式按钮 -->
+				<view class="hero">
+					<image class="hero-bg" src="/static/home/hero-bg.png" mode="aspectFill"></image>
+					<view class="hero-body">
+						<view class="hero-row">
+							<text class="hero-k">AI 模式</text>
+							<!-- 状态标记（只读）：圆点 + 文字 -->
+							<view class="hero-chip">
+								<view v-if="appMode === 1" class="hero-dot-on"></view>
+								<view v-else class="hero-dot-off"></view>
+								<text class="hero-chip-t">{{ appMode === 1 ? '已开启' : '未开启' }}</text>
+							</view>
+						</view>
+						<!-- 标题 / 说明固定单行：超出用 max-lines（text 组件属性）截断。
+							 CSS 的 lines 已废弃、蒸汽模式不支持；省略号来自样式里的 text-overflow: ellipsis -->
+						<text class="hero-main" max-lines="1">{{ heroMain }}</text>
+						<text class="hero-sub" max-lines="1">{{ heroSub }}</text>
+						<!-- 模式按钮：整宽，三种状态 v-if 写死。白底紫字 = 当前该做的那一步（添加主模型 / 开启）；
+							 已开启后换成半透明次按钮，不抢眼也不易误触 -->
+						<view v-if="primaryModel == null" class="hero-btn" hover-class="hero-btn--hover" :hover-stay-time="80" @click="onHeroAction">
+							<text class="hero-btn-t">添加主模型</text>
+						</view>
+						<view v-else-if="appMode != 1" class="hero-btn" hover-class="hero-btn--hover" :hover-stay-time="80" @click="onHeroAction">
+							<text class="hero-btn-t">开启 AI 模式</text>
+						</view>
+						<view v-else class="hero-btn-ghost" hover-class="hero-btn-ghost--hover" :hover-stay-time="80" @click="onHeroAction">
+							<text class="hero-btn-t-ghost">关闭 AI 模式</text>
+						</view>
+					</view>
+				</view>
+
+				<!-- 主模型槽卡（必选） -->
+				<view class="card">
+					<view class="card-hd">
+						<text class="card-title">主模型</text>
+						<view class="tag tag--primary"><text class="tag-t tag-t--primary">必选 · 生效中</text></view>
+					</view>
+					<view v-if="primaryModel != null" class="slot" hover-class="slot--hover" :hover-stay-time="80" @click="openDetail(primaryModel)">
+						<view class="slot-ic" :style="{ backgroundColor: providerTint(primaryModel.providerKey) }">
+							<text class="slot-ic-t" :style="{ color: providerColor(primaryModel.providerKey) }">{{ primaryModel.providerName.substring(0, 1) }}</text>
+						</view>
+						<view class="slot-mid">
+							<text class="slot-title">{{ primaryModel.model }}</text>
+							<text class="slot-sub">{{ primaryModel.providerName + (primaryModel.remark !== '' ? ' · ' + primaryModel.remark : '') }}</text>
+						</view>
+						<text class="slot-arrow">›</text>
+					</view>
+					<view v-else class="slot slot--empty" hover-class="slot--hover" :hover-stay-time="80" @click="openAdd('primary')">
+						<text class="slot-add-t">＋ 添加主模型</text>
+						<text class="slot-add-s">必选，AI 功能的主力模型</text>
+					</view>
+					<text v-if="primaryModel != null && primaryModel.testedAt !== ''" class="slot-foot">测试通过 · {{ primaryModel.testedAt }}</text>
+				</view>
+
+				<!-- 备用模型槽卡（可选） -->
+				<view class="card">
+					<view class="card-hd">
+						<text class="card-title">备用模型</text>
+						<view class="tag"><text class="tag-t">可选 · 待命</text></view>
+					</view>
+					<view v-if="backupModel != null" class="slot" hover-class="slot--hover" :hover-stay-time="80" @click="openDetail(backupModel)">
+						<view class="slot-ic" :style="{ backgroundColor: providerTint(backupModel.providerKey) }">
+							<text class="slot-ic-t" :style="{ color: providerColor(backupModel.providerKey) }">{{ backupModel.providerName.substring(0, 1) }}</text>
+						</view>
+						<view class="slot-mid">
+							<text class="slot-title">{{ backupModel.model }}</text>
+							<text class="slot-sub">{{ backupModel.providerName + (backupModel.remark !== '' ? ' · ' + backupModel.remark : '') }}</text>
+						</view>
+						<text class="slot-set" hover-class="slot-set--hover" :hover-stay-time="80" @click.stop="onSetPrimary(backupModel)">设为主模型</text>
+					</view>
+					<view v-else-if="primaryModel != null" class="slot slot--empty" hover-class="slot--hover" :hover-stay-time="80" @click="openAdd('backup')">
+						<text class="slot-add-t">＋ 添加备用模型</text>
+						<text class="slot-add-s">主模型故障时自动切换接管</text>
+					</view>
+					<view v-else class="slot slot--empty slot--disabled">
+						<text class="slot-add-t slot-add-t--dim">先添加主模型</text>
+						<text class="slot-add-s">之后再配置备用模型</text>
+					</view>
+					<text v-if="backupModel != null && backupModel.testedAt !== ''" class="slot-foot">测试通过 · {{ backupModel.testedAt }}</text>
+				</view>
+
+				<!-- 说明卡 -->
+				<view class="card">
+					<text class="card-title">切换规则</text>
+					<text class="rule-t">· 主模型负责日常 AI 请求，备用模型随时待命</text>
+					<text class="rule-t">· 主模型故障（网络错误 / 超时 / 服务异常）时自动切换到备用模型</text>
+					<text class="rule-t">· 最多保留 2 个模型；删除主模型时备用自动升级为主模型</text>
+				</view>
+
+				<!-- AI 能力清单：当前模型可支撑的能力（随包发布的静态配置） -->
+				<view class="card">
+					<view class="card-hd">
+						<text class="card-title">AI 能力</text>
+						<view class="tag"><text class="tag-t">4 项</text></view>
+					</view>
+					<view class="cap-row">
+						<view class="cap-ic cap-ic--green">
+							<image class="cap-img" src="/static/ai/icon-ai-recognize.png" mode="aspectFit"></image>
+						</view>
+						<view class="cap-mid">
+							<text class="cap-t">智能记账</text>
+							<text class="cap-s">一句话记一笔，自动识别金额与分类</text>
+						</view>
+					</view>
+					<view class="cap-row">
+						<view class="cap-ic cap-ic--violet">
+							<image class="cap-img" src="/static/ai/icon-ai-analysis.png" mode="aspectFit"></image>
+						</view>
+						<view class="cap-mid">
+							<text class="cap-t">收支分析</text>
+							<text class="cap-s">本月收支与消费结构一目了然</text>
+						</view>
+					</view>
+					<view class="cap-row">
+						<view class="cap-ic cap-ic--blue">
+							<image class="cap-img" src="/static/ai/icon-ai-chat.png" mode="aspectFit"></image>
+						</view>
+						<view class="cap-mid">
+							<text class="cap-t">账单问答</text>
+							<text class="cap-s">随时提问账本里的任何事</text>
+						</view>
+					</view>
+					<view class="cap-row">
+						<view class="cap-ic cap-ic--amber">
+							<image class="cap-img" src="/static/ai/icon-ai-advice.png" mode="aspectFit"></image>
+						</view>
+						<view class="cap-mid">
+							<text class="cap-t">省钱建议</text>
+							<text class="cap-s">基于消费习惯给出优化建议</text>
+						</view>
+					</view>
+					<text class="cap-note">能力持续扩展，实际效果取决于所选模型</text>
+				</view>
+			</view>
+
+			<!-- ═══ 表单视图：添加 / 编辑模型 ═══ -->
+			<view v-if="view === 'form'" class="body">
+				<view class="card">
+					<text class="card-title">服务商</text>
+					<view class="pills">
+						<view v-if="formProviderKey === 'deepseek'" class="pill pill--on" hover-class="pill--hover" :hover-stay-time="80" @click="pickProvider('deepseek')"><text class="pill-t pill-t--on">DeepSeek</text></view>
+						<view v-else class="pill" hover-class="pill--hover" :hover-stay-time="80" @click="pickProvider('deepseek')"><text class="pill-t">DeepSeek</text></view>
+						<view v-if="formProviderKey === 'zhipu'" class="pill pill--gap pill--on" hover-class="pill--hover" :hover-stay-time="80" @click="pickProvider('zhipu')"><text class="pill-t pill-t--on">智谱</text></view>
+						<view v-else class="pill pill--gap" hover-class="pill--hover" :hover-stay-time="80" @click="pickProvider('zhipu')"><text class="pill-t">智谱</text></view>
+					</view>
+					<text class="field-label">模型名称</text>
+					<!-- 模型名称按服务商下拉选择：选中服务商后自动带入该厂商第一个模型 -->
+					<view v-if="formProviderKey === ''" class="field field--picker">
+						<text class="field-placeholder">请先选择服务商</text>
+						<text class="field-arrow">›</text>
+					</view>
+					<picker v-else class="field-picker" mode="selector" :range="formModelOptions" :value="formModelIndex" @change="onFormModelPick">
+						<view class="field field--picker">
+							<text v-if="formModel !== ''" class="field-value">{{ formModel }}</text>
+							<text v-else class="field-placeholder">请选择模型</text>
+							<text class="field-arrow">›</text>
+						</view>
+					</picker>
+					<text class="field-label">接口地址</text>
+					<input class="field" :value="formBaseURL" placeholder="https://..." placeholder-style="color:#B9B6CC" @input="onFormBaseURLInput" />
+					<text class="field-hint">OpenAI 兼容地址，选服务商后自动带入，可修改</text>
+					<text class="field-label">API Key</text>
+					<view class="key-row">
+						<input
+							class="field key-field"
+							:value="formApiKey"
+							:password="!keyVisible"
+							placeholder="在所购平台控制台创建获取"
+							placeholder-style="color:#B9B6CC"
+							@input="onFormKeyInput"
+						/>
+						<view class="key-eye" hover-class="key-eye--hover" :hover-stay-time="80" @click="toggleKeyVisible">
+							<text class="key-eye-t">{{ keyVisible ? '隐藏' : '显示' }}</text>
+						</view>
+					</view>
+					<text class="field-label">备注</text>
+					<input class="field" :value="formRemark" :maxlength="20" placeholder="如：主力 / 备用说明" placeholder-style="color:#B9B6CC" @input="onFormRemarkInput" />
+				</view>
+
+				<view class="card">
+					<text class="test-note">保存前需要测试连接通过，确认模型可用</text>
+					<view class="test-row">
+						<view class="test-btn" hover-class="test-btn--hover" :hover-stay-time="80" @click="onTest">
+							<text class="test-btn-t">{{ formTesting ? '测试中…' : '测试连接' }}</text>
+						</view>
+						<view class="save-btn" hover-class="save-btn--hover" :hover-stay-time="80" @click="onSave">
+							<text class="save-btn-t">{{ editId === '' ? '保存模型' : '保存修改' }}</text>
+						</view>
+					</view>
+					<text v-if="formTestMsg !== ''" class="test-msg" :class="{ 'test-msg--ok': formTestOk }">{{ formTestMsg }}</text>
+				</view>
+			</view>
+
+			<!-- ═══ 详情视图：模型完整信息 + 操作 ═══ -->
+			<view v-if="view === 'detail' && detailModel != null" class="body">
+				<view class="card">
+					<view class="d-head">
+						<view class="slot-ic" :style="{ backgroundColor: providerTint(detailModel.providerKey) }">
+							<text class="slot-ic-t" :style="{ color: providerColor(detailModel.providerKey) }">{{ detailModel.providerName.substring(0, 1) }}</text>
+						</view>
+						<view class="d-head-mid">
+							<text class="d-title">{{ detailModel.model }}</text>
+							<text class="d-sub">{{ detailModel.providerName }}</text>
+						</view>
+						<view v-if="detailModel.role === 'primary'" class="tag tag--primary"><text class="tag-t tag-t--primary">主模型</text></view>
+						<view v-else class="tag"><text class="tag-t">备用模型</text></view>
+					</view>
+					<view class="d-row">
+						<text class="d-k">接口地址</text>
+						<text class="d-v">{{ detailModel.baseURL }}</text>
+					</view>
+					<view class="d-row">
+						<text class="d-k">API Key</text>
+						<text class="d-v">{{ keyVisible ? detailModel.apiKey : maskKey(detailModel.apiKey) }}</text>
+						<view class="d-eye" hover-class="d-eye--hover" :hover-stay-time="80" @click="toggleKeyVisible">
+							<text class="d-eye-t">{{ keyVisible ? '隐藏' : '显示' }}</text>
+						</view>
+					</view>
+					<view class="d-row">
+						<text class="d-k">备注</text>
+						<text class="d-v">{{ detailModel.remark === '' ? '—' : detailModel.remark }}</text>
+					</view>
+					<view class="d-row">
+						<text class="d-k">最近测试</text>
+						<text class="d-v">{{ detailModel.testedAt === '' ? '未测试' : detailModel.testedAt }}</text>
+					</view>
+				</view>
+
+				<view class="card">
+					<view class="test-row">
+						<view class="test-btn" hover-class="test-btn--hover" :hover-stay-time="80" @click="onDetailTest">
+							<text class="test-btn-t">{{ detailTesting ? '测试中…' : '测试连接' }}</text>
+						</view>
+						<text v-if="detailTestMsg !== ''" class="test-msg" :class="{ 'test-msg--ok': detailTestOk }">{{ detailTestMsg }}</text>
+					</view>
+					<view v-if="detailModel.role === 'backup'" class="d-btn d-btn--primary" hover-class="d-btn--hover" :hover-stay-time="80" @click="onSetPrimary(detailModel)">
+						<text class="d-btn-t d-btn-t--primary">设为主模型</text>
+					</view>
+					<view class="d-btn" hover-class="d-btn--hover" :hover-stay-time="80" @click="openEdit(detailModel)">
+						<text class="d-btn-t">编辑模型</text>
+					</view>
+					<view class="d-btn d-btn--danger" hover-class="d-btn--hover" :hover-stay-time="80" @click="onDelete(detailModel)">
+						<text class="d-btn-t d-btn-t--danger">删除模型</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup>
+	import { ref, computed } from 'vue'
+	import { pad2 } from '@/common/utils.js'
+	import {
+		providers,
+		providerByKey,
+		providerTint,
+		providerColor,
+		aiModels,
+		primaryModel,
+		backupModel,
+		hasPrimaryModel,
+		appMode,
+		switchMode,
+		addModel,
+		updateModel,
+		removeModel,
+		setAsPrimary
+	} from '@/common/ai-config.js'
+
+	// AI 模型配置页：列表（AI 模式状态卡 + 主/备槽位）、表单（添加/编辑）、详情三视图一页承载。
+	// 模型最多 2 个：主模型必选（生效模型），备用模型可选（主模型故障时自动接管，逻辑在
+	// common/ai-config.js 的 failoverToBackup，供真实调用层使用）。
+	// 服务商仅 DeepSeek / 智谱两家；表单字段：模型名称（按服务商下拉选择）、接口地址、API Key、备注。
+	// 渲染安全约定：服务商胶囊/槽位卡写死不走 v-for；状态用 v-if 分支，不用动态 class
+
+	const view = ref('list')
+	const navTitle = computed(() => {
+		if (view.value === 'form') {
+			if (editId.value !== '') return '编辑模型'
+			return formRole.value === 'primary' ? '添加主模型' : '添加备用模型'
+		}
+		if (view.value === 'detail') return '模型详情'
+		return 'AI 模型配置'
+	})
+
+	const onBack = () => {
+		if (view.value === 'list') {
+			uni.navigateBack()
+			return
+		}
+		// 表单/详情返回列表
+		view.value = 'list'
+	}
+
+	// ===== 列表：AI 模式开关与文案 =====
+	// 未开启时不写「当前生效」（此时没有生效模型）：有主模型 → 引导开启，没有 → 引导添加
+	const heroMain = computed(() => {
+		const p = primaryModel.value
+		if (p == null) return '未配置主模型'
+		if (appMode.value !== 1) return '主模型已就绪'
+		return '当前生效：' + p.model
+	})
+	const heroSub = computed(() => {
+		const p = primaryModel.value
+		if (p == null) return '添加主模型后即可开启 AI 模式'
+		if (appMode.value !== 1) return '开启后由 ' + p.model + ' 提供服务'
+		const b = backupModel.value
+		if (b == null) return '添加备用模型后，主模型故障时自动切换'
+		return '主模型故障时自动切换到 ' + b.model
+	})
+
+	const onToggleMode = () => {
+		if (appMode.value === 1) {
+			switchMode(0)
+			uni.showToast({ title: '已切回标准模式', icon: 'none' })
+			return
+		}
+		if (!hasPrimaryModel.value) {
+			uni.showToast({ title: '请先添加主模型', icon: 'none' })
+			return
+		}
+		switchMode(1)
+		uni.showToast({ title: 'AI 模式已开启', icon: 'none' })
+	}
+
+	// 状态卡按钮：未配置主模型 → 直接进添加表单；其余交给 onToggleMode（未开启 → 开启，已开启 → 关闭）
+	const onHeroAction = () => {
+		if (primaryModel.value == null) {
+			openAdd('primary')
+			return
+		}
+		onToggleMode()
+	}
+
+	// ===== 表单状态：添加（formRole 指定槽位）与编辑（editId 非空）共用 =====
+	const formRole = ref('primary')
+	const editId = ref('')
+	const formProviderKey = ref('')
+	const formModel = ref('')
+	const formBaseURL = ref('')
+	const formApiKey = ref('')
+	const formRemark = ref('')
+	const keyVisible = ref(false)
+	const formProvider = computed(() => providerByKey(formProviderKey.value))
+
+	// 模型下拉选项：随服务商切换；编辑旧记录时若模型不在预设里，先保留原值再列出新选项
+	const formModelOptions = computed(() => {
+		if (formProviderKey.value === '') return []
+		const list = providerByKey(formProviderKey.value).models
+		if (formModel.value !== '' && list.indexOf(formModel.value) === -1) {
+			return [formModel.value].concat(list)
+		}
+		return list
+	})
+	const formModelIndex = computed(() => {
+		const i = formModelOptions.value.indexOf(formModel.value)
+		return i < 0 ? 0 : i
+	})
+
+	// 服务商是否仍在预设内（旧版本可能存过已下线的服务商）
+	const isSupportedProvider = (key) => {
+		for (let i = 0; i < providers.length; i++) {
+			if (providers[i].key === key) return true
+		}
+		return false
+	}
+
+	const toggleKeyVisible = () => {
+		keyVisible.value = !keyVisible.value
+	}
+
+	const openAdd = (role) => {
+		formRole.value = role
+		editId.value = ''
+		formProviderKey.value = ''
+		formModel.value = ''
+		formBaseURL.value = ''
+		formApiKey.value = ''
+		formRemark.value = ''
+		keyVisible.value = false
+		resetFormTest()
+		view.value = 'form'
+	}
+
+	const openEdit = (m) => {
+		formRole.value = m.role
+		editId.value = m.id
+		formApiKey.value = m.apiKey
+		formRemark.value = m.remark
+		if (isSupportedProvider(m.providerKey)) {
+			formProviderKey.value = m.providerKey
+			formModel.value = m.model
+			formBaseURL.value = m.baseURL
+		} else {
+			// 服务商已下线（如旧版的阿里通义）：不带入旧服务商与模型，要求重新选择
+			formProviderKey.value = ''
+			formModel.value = ''
+			formBaseURL.value = ''
+			uni.showToast({ title: '原服务商已下线，请重新选择', icon: 'none' })
+		}
+		keyVisible.value = false
+		resetFormTest()
+		view.value = 'form'
+	}
+
+	const pickProvider = (key) => {
+		if (formProviderKey.value === key) return
+		const p = providerByKey(key)
+		formProviderKey.value = key
+		// 切换服务商：地址带入厂商默认值，模型自动带入该厂商第一个模型；已通过的测试作废
+		formModel.value = p.models.length > 0 ? p.models[0] : ''
+		formBaseURL.value = p.baseURL
+		resetFormTest()
+	}
+	const onFormModelPick = (e) => {
+		const idx = Number((e.detail && e.detail.value) || 0)
+		const list = formModelOptions.value
+		if (idx >= 0 && idx < list.length) {
+			formModel.value = list[idx]
+			resetFormTest()
+		}
+	}
+	const onFormBaseURLInput = (e) => {
+		formBaseURL.value = String((e.detail && e.detail.value) || '')
+		resetFormTest()
+	}
+	const onFormKeyInput = (e) => {
+		formApiKey.value = String((e.detail && e.detail.value) || '')
+		resetFormTest()
+	}
+	const onFormRemarkInput = (e) => {
+		formRemark.value = String((e.detail && e.detail.value) || '')
+	}
+
+	// ===== 表单测试连接：真实请求 chat/completions，通过才允许保存 =====
+	const formTesting = ref(false)
+	const formTestOk = ref(false)
+	const formTestMsg = ref('')
+	const resetFormTest = () => {
+		formTestOk.value = false
+		formTestMsg.value = ''
+	}
+	const requestTest = (providerKey, baseURL, model, apiKey, onResult) => {
+		// 地址规范化：去掉尾部斜杠，避免拼出 //chat/completions
+		const base = String(baseURL).replace(/\/+$/, '')
+		let requestUrl = base + '/chat/completions'
+		// #ifdef WEB
+		// H5 端浏览器有 CORS 限制，直连厂商 API 会被拦：走开发服务器的 /ai-proxy 代理
+		// （vite.config.js 里按服务商前缀转发，仅 H5 运行/开发时生效）
+		const basePath = base.replace(/^https?:\/\/[^/]+/, '')
+		requestUrl = '/ai-proxy/' + providerKey + basePath + '/chat/completions'
+		// #endif
+		uni.request({
+			url: requestUrl,
+			method: 'POST',
+			timeout: 15000,
+			header: {
+				'Content-Type': 'application/json',
+				'Authorization': 'Bearer ' + apiKey
+			},
+			data: {
+				model: model,
+				messages: [{ role: 'user', content: '你好' }],
+				max_tokens: 4,
+				stream: false
+			},
+			success: (res) => {
+				const sec = ((Date.now() - startTs) / 1000).toFixed(1)
+				if (res.statusCode === 200 && res.data != null && res.data.choices != null) {
+					onResult(true, '✓ 连接成功 · ' + model + ' 可用（耗时 ' + sec + 's）')
+				} else {
+					const msg = res.data != null && res.data.error != null && res.data.error.message != null ? res.data.error.message : ''
+					onResult(false, '✗ 连接失败：HTTP ' + res.statusCode + (msg === '' ? '' : ' · ' + msg))
+				}
+			},
+			fail: (err) => {
+				onResult(false, '✗ 网络错误：' + (err.errMsg != null ? err.errMsg : '请检查网络与接口地址'))
+			}
+		})
+	}
+	let startTs = 0
+	const onTest = () => {
+		if (formTesting.value) return
+		if (formProviderKey.value === '' || formModel.value === '') {
+			uni.showToast({ title: '请先选择服务商与模型名称', icon: 'none' })
+			return
+		}
+		if (formBaseURL.value === '') {
+			uni.showToast({ title: '请填写接口地址', icon: 'none' })
+			return
+		}
+		if (formApiKey.value === '') {
+			uni.showToast({ title: '请填写 API Key', icon: 'none' })
+			return
+		}
+		formTesting.value = true
+		resetFormTest()
+		startTs = Date.now()
+		requestTest(formProviderKey.value, formBaseURL.value, formModel.value, formApiKey.value, (ok, msg) => {
+			formTesting.value = false
+			formTestOk.value = ok
+			formTestMsg.value = msg
+		})
+	}
+
+	const nowStamp = () => {
+		const d = new Date()
+		return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+	}
+
+	const onSave = () => {
+		if (formProviderKey.value === '' || formModel.value === '' || formBaseURL.value === '' || formApiKey.value === '') {
+			uni.showToast({ title: '请补全服务商、模型、地址与 Key', icon: 'none' })
+			return
+		}
+		if (!formTestOk.value) {
+			uni.showToast({ title: '请先测试连接并通过', icon: 'none' })
+			return
+		}
+		const testedAt = nowStamp()
+		if (editId.value !== '') {
+			updateModel(editId.value, {
+				providerKey: formProviderKey.value,
+				providerName: formProvider.value.name,
+				model: formModel.value,
+				baseURL: formBaseURL.value.replace(/\/+$/, ''),
+				apiKey: formApiKey.value,
+				remark: formRemark.value.trim(),
+				testedAt: testedAt
+			})
+			uni.showToast({ title: '已保存修改', icon: 'none' })
+		} else {
+			addModel({
+				id: 'm' + Date.now(),
+				providerKey: formProviderKey.value,
+				providerName: formProvider.value.name,
+				model: formModel.value,
+				baseURL: formBaseURL.value.replace(/\/+$/, ''),
+				apiKey: formApiKey.value,
+				remark: formRemark.value.trim(),
+				testedAt: testedAt
+			}, formRole.value)
+			uni.showToast({ title: formRole.value === 'primary' ? '主模型已保存，AI 模式已开启' : '备用模型已保存', icon: 'none' })
+		}
+		view.value = 'list'
+	}
+
+	// ===== 详情视图 =====
+	const detailId = ref('')
+	const detailModel = computed(() => {
+		const rows = aiModels.value
+		for (let i = 0; i < rows.length; i++) {
+			if (rows[i].id === detailId.value) return rows[i]
+		}
+		return null
+	})
+	const detailTesting = ref(false)
+	const detailTestOk = ref(false)
+	const detailTestMsg = ref('')
+
+	const openDetail = (m) => {
+		detailId.value = m.id
+		keyVisible.value = false
+		detailTestMsg.value = ''
+		view.value = 'detail'
+	}
+
+	const maskKey = (k) => {
+		if (k.length <= 8) return '****'
+		return k.substring(0, 4) + '****' + k.substring(k.length - 4)
+	}
+
+	const onDetailTest = () => {
+		const m = detailModel.value
+		if (m == null || detailTesting.value) return
+		detailTesting.value = true
+		detailTestMsg.value = ''
+		startTs = Date.now()
+		requestTest(m.providerKey, m.baseURL, m.model, m.apiKey, (ok, msg) => {
+			detailTesting.value = false
+			detailTestOk.value = ok
+			detailTestMsg.value = msg
+			if (ok) {
+				updateModel(m.id, { testedAt: nowStamp() })
+			}
+		})
+	}
+
+	// 备用 → 主：与现有主模型互换角色
+	const onSetPrimary = (m) => {
+		if (m == null || m.role === 'primary') return
+		const from = primaryModel.value
+		uni.showModal({
+			title: '设为主模型',
+			content: '「' + m.model + '」将成为生效模型' + (from != null ? '，原主模型「' + from.model + '」转为备用' : '') + '。',
+			confirmText: '设为主模型',
+			success: (res) => {
+				if (!res.confirm) return
+				setAsPrimary(m.id)
+				uni.showToast({ title: '已切换为主模型', icon: 'none' })
+			}
+		})
+	}
+
+	const onDelete = (m) => {
+		if (m == null) return
+		if (m.role === 'primary' && backupModel.value == null) {
+			uni.showToast({ title: '主模型不可删除，请先添加备用模型', icon: 'none' })
+			return
+		}
+		uni.showModal({
+			title: '删除这个模型？',
+			content: m.role === 'primary'
+				? '删除后备用模型「' + backupModel.value.model + '」将自动升级为主模型。'
+				: '删除后可重新添加。',
+			confirmText: '删除',
+			confirmColor: '#F25555',
+			success: (res) => {
+				if (!res.confirm) return
+				removeModel(m.id)
+				if (view.value === 'detail') {
+					view.value = 'list'
+				}
+				uni.showToast({ title: '已删除', icon: 'none' })
+			}
+		})
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	/* 顶部栏（同关于/文档页写法） */
+	.nav {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-side {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.nav-side--hover {
+		opacity: 0.45;
+	}
+
+	.nav-side--back {
+		width: 72px;
+		align-items: flex-start;
+	}
+
+	.nav-back-text {
+		height: 44px;
+		line-height: 44px;
+		margin-left: 16px;
+		font-size: 15px;
+		font-weight: 500;
+		color: #232238;
+	}
+
+	.nav-title {
+		flex: 1;
+		text-align: center;
+		font-size: 17px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.nav-side--pad {
+		width: 72px;
+	}
+
+	.scroll {
+		flex: 1;
+	}
+
+	.body {
+		padding: 14px 16px 24px;
+	}
+
+	/* AI 模式状态卡：标题行（AI 模式 + 状态）→ 主文案 → 说明 → 整宽模式按钮。
+	   行高全部写死，三种状态等高：16 + 18 + 12 + 26 + 4 + 16 + 14 + 40 + 18 = 164 */
+	.hero {
+		height: 164px;
+		border-radius: 24px;
+		position: relative;
+	}
+
+	.hero-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.hero-body {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		padding: 16px 20px 18px;
+	}
+
+	.hero-row {
+		height: 18px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.hero-k {
+		font-size: 13px;
+		line-height: 18px;
+		color: rgba(255, 255, 255, 0.88);
+	}
+
+	/* 状态标记：圆点 + 文字，只读不可点 */
+	.hero-chip {
+		height: 18px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.hero-dot-on {
+		width: 6px;
+		height: 6px;
+		border-radius: 3px;
+		background-color: #2BC48A;
+	}
+
+	.hero-dot-off {
+		width: 6px;
+		height: 6px;
+		border-radius: 3px;
+		background-color: rgba(255, 255, 255, 0.5);
+	}
+
+	.hero-chip-t {
+		margin-left: 5px;
+		font-size: 12px;
+		line-height: 18px;
+		font-weight: 600;
+		color: rgba(255, 255, 255, 0.92);
+	}
+
+	.hero-main {
+		margin-top: 12px;
+		font-size: 19px;
+		line-height: 26px;
+		font-weight: 800;
+		color: #FFFFFF;
+		text-overflow: ellipsis;
+	}
+
+	.hero-sub {
+		margin-top: 4px;
+		font-size: 11px;
+		line-height: 16px;
+		color: rgba(255, 255, 255, 0.82);
+		text-overflow: ellipsis;
+	}
+
+	/* 整宽模式按钮：白底紫字 = 当前该做的那一步（添加主模型 / 开启 AI 模式） */
+	.hero-btn {
+		margin-top: 14px;
+		height: 40px;
+		border-radius: 20px;
+		background-color: #FFFFFF;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 4px 12px rgba(40, 20, 90, 0.16);
+	}
+
+	.hero-btn--hover {
+		opacity: 0.82;
+	}
+
+	.hero-btn-t {
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	/* 已开启时的「关闭」：半透明次按钮。样式独立写全、不叠在 hero-btn 上，免得要去掉它的投影 */
+	.hero-btn-ghost {
+		margin-top: 14px;
+		height: 40px;
+		border-radius: 20px;
+		background-color: rgba(255, 255, 255, 0.18);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.hero-btn-ghost--hover {
+		opacity: 0.6;
+	}
+
+	.hero-btn-t-ghost {
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: 600;
+		color: rgba(255, 255, 255, 0.92);
+	}
+
+	/* 通用白卡 */
+	.card {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 14px 16px;
+		box-shadow: 0 6px 20px rgba(87, 60, 160, 0.08);
+	}
+
+	.card-hd {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.card-title {
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	/* 槽位标签：主模型紫 / 备用灰 */
+	.tag {
+		height: 22px;
+		padding: 0 9px;
+		border-radius: 11px;
+		background-color: #F1EEFA;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.tag--primary {
+		background-color: #EDE4FE;
+	}
+
+	.tag-t {
+		font-size: 10px;
+		font-weight: 600;
+		color: #8B88A6;
+	}
+
+	.tag-t--primary {
+		color: #6D3AF0;
+	}
+
+	/* 槽位行：已配置的模型 / 空态占位 */
+	.slot {
+		margin-top: 12px;
+		height: 64px;
+		flex-direction: row;
+		align-items: center;
+		background-color: #FBFAFE;
+		border-radius: 16px;
+		padding: 0 14px;
+	}
+
+	.slot--empty {
+		background-color: #F7F5FC;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.slot--disabled {
+		opacity: 0.6;
+	}
+
+	.slot--hover {
+		opacity: 0.7;
+	}
+
+	.slot-ic {
+		width: 38px;
+		height: 38px;
+		border-radius: 12px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.slot-ic-t {
+		font-size: 16px;
+		font-weight: 800;
+	}
+
+	.slot-mid {
+		flex: 1;
+		margin-left: 12px;
+	}
+
+	.slot-title {
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.slot-sub {
+		margin-top: 3px;
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	.slot-arrow {
+		font-size: 16px;
+		color: #B9B6CC;
+	}
+
+	.slot-add-t {
+		font-size: 14px;
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	.slot-add-t--dim {
+		color: #9A97B0;
+	}
+
+	.slot-add-s {
+		margin-top: 4px;
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	.slot-set {
+		height: 28px;
+		padding: 0 10px;
+		border-radius: 14px;
+		background-color: #EDE4FE;
+		font-size: 11px;
+		font-weight: 600;
+		color: #6D3AF0;
+		line-height: 28px;
+	}
+
+	.slot-set--hover {
+		opacity: 0.7;
+	}
+
+	.slot-foot {
+		margin-top: 10px;
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	/* 切换规则说明 */
+	.rule-t {
+		margin-top: 8px;
+		font-size: 12px;
+		line-height: 18px;
+		color: #6E6B85;
+	}
+
+	/* AI 能力清单 */
+	.cap-row {
+		margin-top: 12px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.cap-ic {
+		width: 36px;
+		height: 36px;
+		border-radius: 11px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cap-ic--green {
+		background-color: #E1F8EC;
+	}
+
+	.cap-ic--violet {
+		background-color: #F1E9FF;
+	}
+
+	.cap-ic--blue {
+		background-color: #E7F0FF;
+	}
+
+	.cap-ic--amber {
+		background-color: #FFF2DE;
+	}
+
+	.cap-img {
+		width: 20px;
+		height: 20px;
+	}
+
+	.cap-mid {
+		flex: 1;
+		margin-left: 12px;
+	}
+
+	.cap-t {
+		font-size: 14px;
+		font-weight: 600;
+		color: #1A1B2E;
+	}
+
+	.cap-s {
+		margin-top: 3px;
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	.cap-note {
+		margin-top: 14px;
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	/* ===== 表单 ===== */
+	/* 服务商三选：等分带间距，选中实底紫 + 淡紫描边，未选中白底描边 */
+	.pills {
+		margin-top: 12px;
+		flex-direction: row;
+	}
+
+	.pill {
+		flex: 1;
+		height: 42px;
+		border-radius: 21px;
+		background-color: #FFFFFF;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E7E2F5;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.pill--gap {
+		margin-left: 10px;
+	}
+
+	.pill--on {
+		background-color: #6D3AF0;
+		border-color: #6D3AF0;
+	}
+
+	.pill--hover {
+		opacity: 0.7;
+	}
+
+	.pill-t {
+		font-size: 13px;
+		font-weight: 600;
+		color: #6E6B85;
+	}
+
+	.pill-t--on {
+		color: #FFFFFF;
+	}
+
+	.field-label {
+		margin-top: 16px;
+		font-size: 12px;
+		font-weight: 600;
+		color: #8B88A6;
+	}
+
+	.field {
+		margin-top: 8px;
+		height: 44px;
+		border-radius: 14px;
+		background-color: #F7F5FC;
+		padding: 0 14px;
+		font-size: 14px;
+		color: #232238;
+	}
+
+	/* 模型下拉：picker 包一层与输入框同款的 field，右侧箭头提示可展开 */
+	.field-picker {
+		width: 100%;
+	}
+
+	.field--picker {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.field-value {
+		flex: 1;
+		font-size: 14px;
+		color: #232238;
+	}
+
+	.field-placeholder {
+		flex: 1;
+		font-size: 14px;
+		color: #B9B6CC;
+	}
+
+	.field-arrow {
+		font-size: 16px;
+		color: #B9B6CC;
+	}
+
+	.field-hint {
+		margin-top: 6px;
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	.key-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.key-field {
+		flex: 1;
+	}
+
+	.key-eye {
+		margin-left: 10px;
+		height: 44px;
+		padding: 0 4px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.key-eye-t {
+		font-size: 13px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+
+	.key-eye--hover {
+		opacity: 0.7;
+	}
+
+	/* 测试连接与保存同一行：提示在上，结果信息在下 */
+	.test-note {
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	.test-row {
+		margin-top: 12px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.test-btn {
+		width: 132px;
+		height: 46px;
+		border-radius: 23px;
+		background-color: #F1E9FF;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.test-btn--hover {
+		opacity: 0.7;
+	}
+
+	.test-btn-t {
+		font-size: 14px;
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	.save-btn {
+		flex: 1;
+		margin-left: 12px;
+		height: 46px;
+		border-radius: 23px;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 6px 14px rgba(109, 58, 240, 0.28);
+	}
+
+	.save-btn--hover {
+		opacity: 0.8;
+	}
+
+	.save-btn-t {
+		font-size: 15px;
+		font-weight: 700;
+		color: #FFFFFF;
+	}
+
+	.test-msg {
+		margin-top: 10px;
+		font-size: 11px;
+		line-height: 16px;
+		color: #F25555;
+	}
+
+	.test-msg--ok {
+		color: #2BC48A;
+	}
+
+	/* ===== 详情 ===== */
+	.d-head {
+		flex-direction: row;
+		align-items: center;
+		padding-bottom: 14px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F1EEFA;
+	}
+
+	.d-head-mid {
+		flex: 1;
+		margin-left: 12px;
+	}
+
+	.d-title {
+		font-size: 17px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	.d-sub {
+		margin-top: 3px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	.d-row {
+		margin-top: 14px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.d-k {
+		width: 84px;
+		font-size: 12px;
+		color: #8B88A6;
+	}
+
+	.d-v {
+		flex: 1;
+		font-size: 13px;
+		color: #232238;
+	}
+
+	.d-eye {
+		margin-left: 8px;
+		height: 32px;
+		padding: 0 4px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.d-eye-t {
+		font-size: 12px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+
+	.d-eye--hover {
+		opacity: 0.7;
+	}
+
+	.d-btn {
+		margin-top: 12px;
+		height: 44px;
+		border-radius: 22px;
+		background-color: #F7F5FC;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.d-btn--primary {
+		background-color: #6D3AF0;
+		box-shadow: 0 6px 14px rgba(109, 58, 240, 0.28);
+	}
+
+	.d-btn--danger {
+		background-color: #FFEDEE;
+	}
+
+	.d-btn--hover {
+		opacity: 0.8;
+	}
+
+	.d-btn-t {
+		font-size: 14px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.d-btn-t--primary {
+		color: #FFFFFF;
+	}
+
+	.d-btn-t--danger {
+		color: #F25555;
+	}
+</style>

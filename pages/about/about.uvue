@@ -1,0 +1,237 @@
+<template>
+	<view class="page">
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<status-bar />
+
+		<!-- 顶部栏：左「返回」文字，标题居中。和记一笔页同一套写法：
+			height / line-height 都锁 44px，字形落在行盒中线，纵向必定对齐 -->
+		<view class="nav">
+			<view class="nav-side nav-side--back" hover-class="nav-side--hover" :hover-stay-time="80" @click="onClose">
+				<text class="nav-back-text">返回</text>
+			</view>
+			<text class="nav-title">关于</text>
+			<view class="nav-side nav-side--pad"></view>
+		</view>
+
+		<scroll-view class="about-scroll" direction="vertical" :show-scrollbar="false">
+			<view class="about">
+				<!-- 品牌区：应用 Logo + 名称 + 版本 + slogan -->
+				<view class="brand">
+					<image class="logo" src="/static/about/logo.png" mode="aspectFit"></image>
+					<text class="app-name">记账</text>
+					<text class="ver">v{{ versionName }}</text>
+					<text class="slogan">记一笔，生活更有条理</text>
+				</view>
+
+				<!-- 信息菜单 -->
+				<view class="card">
+					<view
+						v-for="(item, index) in items"
+						:key="index"
+						class="mrow"
+						:class="{ 'mrow--last': index === items.length - 1 }"
+						hover-class="mrow--hover"
+						:hover-stay-time="80"
+						@click="onTap(item.label)"
+					>
+						<text class="mlb">{{ item.label }}</text>
+						<text class="msub">{{ item.sub }}</text>
+						<text class="marrow">›</text>
+					</view>
+				</view>
+
+				<!-- 版权脚注 -->
+				<text class="copy">© 2026 记账</text>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup>
+	import { VERSION } from '@/common/config.js'
+
+	// 关于页：品牌信息 + 版本 + 协议入口。
+	// 版本号统一取 common/config.js 的 VERSION（与 manifest.json 发版时一起改）
+	const versionName = VERSION
+
+	// 后端/协议文档就绪前，未实现的入口先给演示提示
+	const items = [
+		{ label: '使用手册', sub: '' },
+		{ label: '检查更新', sub: 'v' + versionName },
+		{ label: '用户协议', sub: '' },
+		{ label: '隐私政策', sub: '' }
+	]
+
+	const onTap = (label) => {
+		if (label === '使用手册') {
+			uni.navigateTo({ url: '/pages/doc/doc?type=manual' })
+		} else if (label === '检查更新') {
+			uni.showToast({ title: '已是最新版本', icon: 'none' })
+		} else if (label === '用户协议') {
+			uni.navigateTo({ url: '/pages/doc/doc?type=agreement' })
+		} else if (label === '隐私政策') {
+			uni.navigateTo({ url: '/pages/doc/doc?type=privacy' })
+		} else {
+			uni.showToast({ title: '演示：' + label, icon: 'none' })
+		}
+	}
+
+	const onClose = () => {
+		uni.navigateBack()
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	/* 页面背景：预生成的渐变图，和欢迎页、首页壳、记一笔页同一张 */
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+
+	/* 顶部栏 */
+	.nav {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-side {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.nav-side--hover {
+		opacity: 0.45;
+	}
+
+	.nav-side--back {
+		width: 72px;
+		align-items: flex-start;
+	}
+
+	.nav-back-text {
+		height: 44px;
+		line-height: 44px;
+		margin-left: 16px;
+		font-size: 15px;
+		font-weight: 500;
+		color: #232238;
+	}
+
+	.nav-side--pad {
+		width: 72px;
+	}
+
+	.nav-title {
+		flex: 1;
+		height: 44px;
+		line-height: 44px;
+		text-align: center;
+		font-size: 17px;
+		font-weight: 600;
+		color: #1A1B2E;
+	}
+
+	.about-scroll {
+		flex: 1;
+	}
+
+	.about {
+		padding: 8px 16px 24px;
+	}
+
+	/* 品牌区 */
+	.brand {
+		align-items: center;
+		padding-top: 12px;
+	}
+
+	.logo {
+		width: 84px;
+		height: 84px;
+	}
+
+	.app-name {
+		margin-top: 12px;
+		font-size: 22px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	/* 版本号：浅灰小字，跟在应用名下面 */
+	.ver {
+		margin-top: 6px;
+		font-size: 12px;
+		color: #8B88A6;
+	}
+
+	.slogan {
+		margin-top: 10px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	/* 信息菜单卡：和「配置」页的菜单同一套 */
+	.card {
+		margin-top: 24px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 4px 16px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.mrow {
+		height: 56px;
+		flex-direction: row;
+		align-items: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F1EEFA;
+	}
+
+	.mrow--last {
+		border-bottom-width: 0;
+	}
+
+	.mrow--hover {
+		opacity: 0.55;
+	}
+
+	.mlb {
+		flex: 1;
+		font-size: 15px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	.msub {
+		font-size: 11px;
+		color: #9A97B0;
+		margin-right: 8px;
+	}
+
+	.marrow {
+		font-size: 14px;
+		color: #B9B6CC;
+	}
+
+	/* 版权脚注 */
+	.copy {
+		margin-top: 26px;
+		text-align: center;
+		font-size: 11px;
+		color: #B9B6CC;
+	}
+</style>

@@ -1,0 +1,388 @@
+<template>
+	<!-- 下拉刷新开在 scroll-view 上（页面级下拉会影响共用壳的其他 tab），同账单页做法 -->
+	<scroll-view
+		class="home-scroll"
+		direction="vertical"
+		:show-scrollbar="false"
+		refresher-enabled="true"
+		:refresher-triggered="refreshing"
+		@refresherrefresh="onRefresh"
+	>
+		<view class="home">
+			<!-- 标题行：按时段的问候 + 副标题 -->
+			<view class="head">
+				<view class="head-l">
+					<text class="greet">{{ greeting }}</text>
+					<text class="greet-sub">今天也要好好记账</text>
+				</view>
+			</view>
+
+			<!-- 结余紫卡：渐变背景和趋势线是预生成的 PNG（蒸汽模式不支持 CSS 渐变/SVG）。
+				金额由 common/bills.js 实时汇总：增删/清空账单后自动更新 -->
+			<view class="hero">
+				<image class="hero-bg" src="/static/home/hero-bg.png" mode="scaleToFill"></image>
+				<view class="hero-body">
+					<text class="hero-k">累计结余</text>
+					<text :class="balanceCls">{{ balanceText }}</text>
+					<image class="hero-trend" :src="trendSrc" mode="aspectFit"></image>
+					<view class="hero-split">
+						<view class="hero-c">
+							<text class="hero-ck">总收入</text>
+							<text class="hero-cm">{{ incomeText }}</text>
+						</view>
+						<view class="hero-c hero-c2">
+							<text class="hero-ck">总支出</text>
+							<text class="hero-cm">{{ expenseText }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<!-- 最近账单：只显示当天记录，行首是分类的马卡龙色图标。
+				数据吃全局数据源（common/bills.js） -->
+			<view class="list">
+				<view class="list-hd">
+					<text class="list-title">最近账单</text>
+					<text class="list-sub">今天</text>
+					<text class="list-count">共 {{ bills.length }} 笔</text>
+				</view>
+
+				<!-- 当天没有记录时不留白，给出下一步动作 -->
+				<view v-if="bills.length === 0" class="empty">
+					<image class="empty-ic" src="/static/home/icon-empty.png" mode="aspectFit"></image>
+					<text class="empty-t">今天还没有记账</text>
+					<text class="empty-b">点下方 AI 记一笔</text>
+				</view>
+
+				<view v-for="(item, index) in bills" :key="item.id" class="row">
+					<view class="row-ic" :style="{ backgroundColor: catOf(item.key).tint }">
+						<image class="row-img" :src="catOf(item.key).icon" mode="aspectFit"></image>
+					</view>
+					<view class="row-mid">
+						<text class="row-name">{{ item.name }}</text>
+						<text class="row-sub">{{ subOf(item) }}</text>
+					</view>
+					<text class="row-amt" :class="{ 'row-amt--in': item.income }">{{ item.amount }}</text>
+				</view>
+			</view>
+		</view>
+	</scroll-view>
+</template>
+
+<script setup>
+	import { billDays } from '@/common/bills.js'
+	import { catByKey } from '@/common/cats.js'
+	import { formatMoney } from '@/common/utils.js'
+
+	// 首页是定制布局，不走 tab-panel 的通用卡片骨架。
+	// 最近账单吃全局数据源（common/bills.js）：账单页增删记录后这里自动同步，只展示今天分组。
+	// 结余/收支按全部账单实时汇总，接口就绪后改为从服务端拉取
+	const bills = computed(() => {
+		const today = billDays.value.find((d) => d.label === '今天')
+		return today ? today.rows : []
+	})
+
+	// 按时段问候：深夜/早上/中午/下午/晚上
+	const greeting = computed(() => {
+		const h = new Date().getHours()
+		if (h < 6) return '夜深了'
+		if (h < 12) return '早上好'
+		if (h < 14) return '中午好'
+		if (h < 18) return '下午好'
+		return '晚上好'
+	})
+
+	// 分类反查：行图标 / 底色按 key 从全集字典取（与账单页同一套）
+	const catOf = (key) => catByKey[key] || catByKey['qita']
+
+	// 行副标题：时间 + 备注，备注为空时只留时间
+	const subOf = (row) => {
+		const time = row.time.substring(11, 16)
+		return row.sub ? time + ' · ' + row.sub : time
+	}
+
+	// 下拉刷新：数据已在本地（common/bills.js），先做「转一圈再收回」的可感知交互（800ms），
+	// 接口就绪后把 setTimeout 里的空操作换成真实拉取（账单页同款占位做法）
+	const refreshing = ref(false)
+	const onRefresh = () => {
+		refreshing.value = true
+		setTimeout(() => {
+			refreshing.value = false
+		}, 800)
+	}
+
+	// 全量汇总：总收入 / 总支出 / 结余（结余可为负）
+	const totals = computed(() => {
+		let income = 0
+		let expense = 0
+		const days = billDays.value
+		for (let i = 0; i < days.length; i++) {
+			const rows = days[i].rows
+			for (let j = 0; j < rows.length; j++) {
+				if (rows[j].income) income += rows[j].amt
+				else expense += rows[j].amt
+			}
+		}
+		return { income: income, expense: expense, balance: income - expense }
+	})
+
+	// 千分位 + 两位小数：公共实现见 common/utils.js（手动分段，避免依赖 toLocaleString 在部分运行时上缺失）
+	const balanceText = computed(() => (totals.value.balance < 0 ? '−' : '') + '¥' + formatMoney(Math.abs(totals.value.balance)))
+	const incomeText = computed(() => '¥' + formatMoney(totals.value.income))
+	const expenseText = computed(() => '¥' + formatMoney(totals.value.expense))
+	const trendSrc = computed(() => (totals.value.balance < 0 ? '/static/home/trend-down.png' : '/static/home/trend-up.png'))
+
+	// 金额字号按字符数分档：≤9 字用 30px，10~12 字用 24px，更长用 20px。
+	// 十万以内（如 ¥99,999.99，10 字）走中档，卡片右侧留给趋势线的空间也够
+	const balanceCls = computed(() => {
+		const n = balanceText.value.length
+		if (n <= 9) return 'hero-v'
+		if (n <= 12) return 'hero-v-m'
+		return 'hero-v-s'
+	})
+</script>
+
+<style>
+	.home-scroll {
+		flex: 1;
+	}
+
+	.home {
+		padding: 24px 16px 20px;
+	}
+
+	/* 标题行：左列问候 + 副标题 */
+	.head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.head-l {
+		flex: 1;
+	}
+
+	.greet {
+		font-size: 22px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	.greet-sub {
+		margin-top: 4px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	/* 结余紫卡：高度固定，渐变图 absolute 铺满（圆角由容器的默认裁切实现） */
+	.hero {
+		margin-top: 18px;
+		height: 176px;
+		border-radius: 24px;
+		position: relative;
+	}
+
+	.hero-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.hero-body {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		padding: 20px 20px 16px;
+	}
+
+	.hero-k {
+		font-size: 13px;
+		color: rgba(255, 255, 255, 0.88);
+	}
+
+	/* 结余金额：三档字号自适应。字数多时缩小，避免撞到右上角趋势线或折行。
+		右侧留出趋势线的位置（右 18 + 宽 86），文字只占左侧可用宽度 */
+	.hero-v {
+		font-size: 30px;
+		font-weight: 800;
+		color: #FFFFFF;
+		margin-top: 8px;
+		margin-right: 92px;
+	}
+
+	/* 中档：如 ¥99,999.99（10~12 字） */
+	.hero-v-m {
+		font-size: 24px;
+		font-weight: 800;
+		color: #FFFFFF;
+		margin-top: 10px;
+		margin-right: 92px;
+	}
+
+	/* 小档：如 −¥1,234,567.89（13 字以上） */
+	.hero-v-s {
+		font-size: 20px;
+		font-weight: 800;
+		color: #FFFFFF;
+		margin-top: 12px;
+		margin-right: 92px;
+	}
+
+	.hero-trend {
+		position: absolute;
+		right: 18px;
+		top: 24px;
+		width: 86px;
+		height: 34px;
+	}
+
+	.hero-split {
+		position: absolute;
+		left: 20px;
+		right: 20px;
+		bottom: 16px;
+		flex-direction: row;
+		padding-top: 14px;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: rgba(255, 255, 255, 0.28);
+	}
+
+	.hero-c {
+		flex: 1;
+	}
+
+	.hero-c2 {
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: rgba(255, 255, 255, 0.28);
+		padding-left: 18px;
+	}
+
+	.hero-ck {
+		font-size: 12px;
+		color: rgba(255, 255, 255, 0.88);
+	}
+
+	.hero-cm {
+		font-size: 17px;
+		font-weight: 700;
+		color: #FFFFFF;
+		margin-top: 5px;
+	}
+
+	/* 最近账单卡 */
+	.list {
+		margin-top: 18px;
+		background-color: #FFFFFF;
+		border-radius: 24px;
+		padding: 18px 16px 16px;
+		box-shadow: 0 6px 20px rgba(87, 60, 160, 0.08);
+	}
+
+	/* 卡片标题行：主标题 + 淡色范围小字（底部对齐近似基线） */
+	.list-hd {
+		flex-direction: row;
+		align-items: flex-end;
+		padding-bottom: 6px;
+	}
+
+	.list-title {
+		font-size: 16px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.list-sub {
+		margin-left: 6px;
+		margin-bottom: 1px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	/* 当天笔数：靠右，和左边标题区分层级 */
+	.list-count {
+		margin-left: auto;
+		margin-bottom: 1px;
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	/* 每行 56px：马卡龙色分类图标 + 两行文字 + 金额 */
+	.row {
+		flex-direction: row;
+		align-items: center;
+		height: 56px;
+	}
+
+	/* 分类图标底：38px 马卡龙淡色圆角块，与记一笔页分类格同一套色 */
+	.row-ic {
+		width: 38px;
+		height: 38px;
+		border-radius: 12px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 12px;
+	}
+
+	.row-img {
+		width: 21px;
+		height: 21px;
+	}
+
+	.row-mid {
+		flex: 1;
+	}
+
+	.row-name {
+		font-size: 14px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	/* 时间 · 备注 */
+	.row-sub {
+		margin-top: 3px;
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	.row-amt {
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.row-amt--in {
+		color: #6D3AF0;
+	}
+
+	/* 当天无记录的空态 */
+	.empty {
+		align-items: center;
+		padding-top: 20px;
+		padding-bottom: 24px;
+	}
+
+	.empty-ic {
+		width: 32px;
+		height: 32px;
+	}
+
+	.empty-t {
+		margin-top: 10px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	.empty-b {
+		margin-top: 8px;
+		font-size: 11px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+</style>

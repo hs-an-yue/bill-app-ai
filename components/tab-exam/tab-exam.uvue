@@ -1,0 +1,627 @@
+<template>
+	<view class="bill-root">
+		<!-- 下拉刷新开在 scroll-view 上（页面级下拉会影响共用壳的其他 tab）；
+			refreshing 控制系统刷新圈，@refresherrefresh 在松手触发刷新时回调 -->
+		<scroll-view
+			class="bill-scroll"
+			direction="vertical"
+			:show-scrollbar="false"
+			refresher-enabled="true"
+			:refresher-triggered="refreshing"
+			@refresherrefresh="onRefresh"
+		>
+			<view class="bill">
+				<!-- 月份选择器：切换后小结与列表都按该月过滤 -->
+				<view class="month">
+					<!-- 点标题展开年月选择器（fields="month"），两侧箭头仍是上/下月快捷切换 -->
+					<picker mode="date" fields="month" :value="pickerValue" @change="onMonthPick">
+						<view class="month-btn">
+							<text class="month-btn-text">{{ monthLabel }}</text>
+						</view>
+					</picker>
+				</view>
+
+				<!-- 当月收支小结：由当前月份的真实账单汇总 -->
+				<view class="sum">
+					<view class="sum-c">
+						<text class="sum-k">支出</text>
+						<text class="sum-m">{{ summary.expenseText }}</text>
+					</view>
+					<view class="sum-c">
+						<text class="sum-k">收入</text>
+						<text class="sum-m sum-in">{{ summary.incomeText }}</text>
+					</view>
+					<view class="sum-c">
+						<text class="sum-k">结余</text>
+						<text class="sum-m">{{ summary.balanceText }}</text>
+					</view>
+				</view>
+
+				<!-- 按天分组的账单列表：只展示所选月份，点任意一行弹出详情 -->
+				<view v-if="days.length === 0" class="empty">
+					<text class="empty-t">该月暂无账单记录</text>
+					<text class="empty-b">点下方 AI 记一笔</text>
+				</view>
+
+				<view v-for="(day, index) in days" :key="index" class="day-card">
+					<view class="day-hd">
+						<text class="day-label">{{ day.label }}</text>
+						<text class="day-date">{{ day.date }}</text>
+						<text class="day-sub">{{ day.sub }}</text>
+					</view>
+					<view
+						v-for="(row, rIndex) in day.rows"
+						:key="row.id"
+						class="row"
+						hover-class="row--hover"
+						:hover-stay-time="80"
+						@click="openDetail(row)"
+					>
+						<view class="row-ic" :style="{ backgroundColor: catOf(row.key).tint }">
+							<image class="row-img" :src="catOf(row.key).icon" mode="aspectFit"></image>
+						</view>
+						<view class="row-mid">
+							<text class="row-name" max-lines="1">{{ row.name }}</text>
+							<text class="row-sub" max-lines="1">{{ row.sub }}</text>
+						</view>
+						<text class="row-amt" :class="{ 'row-amt--in': row.income }">{{ row.amount }}</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<!-- 账单详情弹层：遮罩只盖内容区，底部 tab 栏仍在最下方可见。
+			显隐用共享的 billSheetVisible（common/bill-sheet.js）：壳页面靠它在系统返回时先关弹层 -->
+		<view v-if="billSheetVisible" class="mask" @click="closeDetail"></view>
+		<view v-if="billSheetVisible" class="sheet">
+			<!-- 右上角关闭标记：点了收起弹层（点遮罩同样可关） -->
+			<view class="sh-close" hover-class="sh-close--hover" :hover-stay-time="80" @click="closeDetail">
+				<text class="sh-close-t">✕</text>
+			</view>
+			<view class="handle-wrap"><view class="handle"></view></view>
+			<view class="sh-head">
+				<view class="sh-ic" :style="{ backgroundColor: catOf(detail.key).tint }">
+					<image class="sh-img" :src="catOf(detail.key).icon" mode="aspectFit"></image>
+				</view>
+				<text class="sh-cat">{{ detail.name }}</text>
+				<text class="sh-amt" :class="{ 'sh-amt--in': detail.income }">{{ detail.amount }}</text>
+				<view class="sh-type"><text class="sh-type-t">{{ detail.income ? '入账' : '出账' }}</text></view>
+			</view>
+			<view class="sh-info">
+				<view class="sh-row">
+					<text class="sh-k">备注</text>
+					<text class="sh-v" :class="{ 'sh-v--empty': detail.sub === '' }">{{ detail.sub === '' ? '未填写' : detail.sub }}</text>
+				</view>
+				<view v-if="detail.origin !== ''" class="sh-row">
+					<text class="sh-k">AI 原话</text>
+					<text class="sh-v">{{ detail.origin }}</text>
+				</view>
+				<view class="sh-row sh-row--last">
+					<text class="sh-k">时间</text>
+					<text class="sh-v">{{ detail.time }}</text>
+				</view>
+			</view>
+			<view class="sh-btns">
+				<view class="sh-btn-edit" hover-class="sh-btn--hover" :hover-stay-time="80" @click="onEdit">
+					<text class="sh-btn-edit-t">编辑</text>
+				</view>
+				<view class="sh-btn-del" hover-class="sh-btn--hover" :hover-stay-time="80" @click="onDelete">
+					<text class="sh-btn-del-t">删除</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	import { catByKey } from '@/common/cats.js'
+	import { billSheetVisible } from '@/common/bill-sheet.js'
+	import { billDays, billView, removeRowById } from '@/common/bills.js'
+	import { pad2, formatMoney } from '@/common/utils.js'
+
+	// 账单页：月份切换 + 收支小结 + 按天分组列表（支持下拉刷新）+ 点行弹出的详情弹层。
+	// 数据为静态占位（common/bills.js 共享 ref），接口就绪后按月份从服务端拉取。
+	// 行上只挂分类 key，图标/底色统一从分类字典（common/cats.js）反查，和记一笔页共用一份。
+	// 每条记录带 id（删除/编辑定位）、time（详情展示，yyyy-MM-dd HH:mm:ss）、amt（数值，编辑时回填）
+	const catOf = (key) => catByKey[key] || catByKey['qita']
+
+	// 数据在 common/bills.js 共享：页面上的删除会同步到「配置-数据导出」的导出内容
+	// days 按当前所选月份过滤（分组内各行同一天，取首行 time 的年月判断）
+
+	// 详情弹层：detail 存被点的那一行；显隐用共享的 billSheetVisible，
+	// 壳页面 index 的 onBackPress 靠它在系统返回时先关弹层（再考虑退应用）
+	const detail = ref({})
+	const openDetail = (row) => {
+		detail.value = row
+		billSheetVisible.value = true
+	}
+	const closeDetail = () => {
+		billSheetVisible.value = false
+	}
+
+	// 切走 tab 会卸载本组件、弹层随之消失，把共享标记复位，
+	// 否则返回键会被白白吃掉一次（拦了个不存在的弹层）
+	onUnmounted(() => {
+		billSheetVisible.value = false
+	})
+
+	// 删除：二次确认后移除（数据与持久化在 common/bills.js 的 removeRowById 里统一处理：
+	// 重算日小结、删空整组移除、写 storage；接口就绪后改为调用删除接口再刷新）
+	const onDelete = () => {
+		uni.showModal({
+			title: '删除这笔账？',
+			content: '删除后无法恢复，账单统计会同步更新。',
+			confirmText: '删除',
+			confirmColor: '#F25555',
+			success: (res) => {
+				if (!res.confirm) return
+				removeRowById(detail.value.id)
+				closeDetail()
+				uni.showToast({ title: '已删除', icon: 'none' })
+			}
+		})
+	}
+
+	// 编辑：跳记一笔并预填这笔的内容（带 id，保存时按更新处理）
+	const onEdit = () => {
+		const d = detail.value
+		const url =
+			'/pages/record/record?editId=' + d.id +
+			'&type=' + (d.income ? 1 : 0) +
+			'&key=' + d.key +
+			'&amount=' + d.amt.toFixed(2) +
+			'&remark=' + encodeURIComponent(d.sub) +
+			'&date=' + d.time.substring(0, 10)
+		closeDetail()
+		uni.navigateTo({ url: url })
+	}
+
+	// 年月状态：点标题展开 picker 选择。
+	// 初始值优先吃共享的 billView（记一笔保存后指向新记录所在月），否则为当前月
+	const nowDate = new Date()
+	const year = ref(billView.value.year || nowDate.getFullYear())
+	const month = ref(billView.value.month || nowDate.getMonth() + 1)
+	const monthLabel = computed(() => year.value + '年' + month.value + '月')
+	const ym = computed(() => year.value + '-' + pad2(month.value))
+
+	// 仅保留所选月份的分组
+	const days = computed(() => {
+		const out = []
+		const list = billDays.value
+		for (let i = 0; i < list.length; i++) {
+			const g = list[i]
+			if (g.rows.length > 0 && g.rows[0].time.substring(0, 7) === ym.value) out.push(g)
+		}
+		return out
+	})
+
+	// 金额展示：≥1 万用「万」，与配置页/报表一致
+	const fmtAmount = (n) => {
+		const sign = n < 0 ? '-' : ''
+		const abs = Math.abs(n)
+		if (abs >= 10000) {
+			let str = (abs / 10000).toFixed(1)
+			if (str.length > 2 && str.substring(str.length - 2) === '.0') {
+				str = str.substring(0, str.length - 2)
+			}
+			return sign + '¥' + str + '万'
+		}
+		return sign + '¥' + formatMoney(abs)
+	}
+
+	// 当月汇总：遍历过滤后的分组
+	const summary = computed(() => {
+		let income = 0
+		let expense = 0
+		const list = days.value
+		for (let i = 0; i < list.length; i++) {
+			const rows = list[i].rows
+			for (let j = 0; j < rows.length; j++) {
+				if (rows[j].income) income += rows[j].amt
+				else expense += rows[j].amt
+			}
+		}
+		return {
+			expenseText: fmtAmount(expense),
+			incomeText: fmtAmount(income),
+			balanceText: fmtAmount(income - expense)
+		}
+	})
+
+	// 下拉刷新：数据在本地仓储，重算由 billDays 响应式完成；这里保留「转一圈再收回」的可感知交互
+	const refreshing = ref(false)
+	const onRefresh = () => {
+		refreshing.value = true
+		setTimeout(() => {
+			refreshing.value = false
+		}, 800)
+	}
+
+	// picker 用（fields="month"）：value 格式 2025-11
+	const pickerValue = computed(() => year.value + '-' + String(month.value).padStart(2, '0'))
+	const onMonthPick = (e) => {
+		const v = e.detail && e.detail.value ? String(e.detail.value).split('-') : []
+		if (v.length >= 2) {
+			year.value = parseInt(v[0])
+			month.value = parseInt(v[1])
+		}
+	}
+</script>
+
+<style>
+	/* 外层容器：给详情弹层提供 absolute 定位基准 */
+	.bill-root {
+		flex: 1;
+		position: relative;
+	}
+
+	.bill-scroll {
+		flex: 1;
+	}
+
+	.bill {
+		padding: 20px 16px 20px;
+	}
+
+	/* 月份选择器 */
+	.month {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.month-btn {
+		height: 34px;
+		padding-left: 15px;
+		padding-right: 15px;
+		border-radius: 17px;
+		background-color: #FFFFFF;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E7E2F5;
+		flex-direction: row;
+		align-items: center;
+		box-shadow: 0 2px 8px rgba(87, 60, 160, 0.08);
+	}
+
+	.month-btn-text {
+		font-size: 15px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	/* 当月收支小结 */
+	.sum {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 16px;
+		padding: 14px 6px;
+		flex-direction: row;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	/* 选择器必须是单 class：蒸汽模式不支持后代选择器（.sum .c 这种写法在安卓上不生效） */
+	.sum-c {
+		flex: 1;
+		align-items: center;
+	}
+
+	.sum-k {
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	.sum-m {
+		font-size: 16px;
+		font-weight: 700;
+		color: #232238;
+		margin-top: 5px;
+	}
+
+	.sum-in {
+		color: #6D3AF0;
+	}
+
+	/* 空态 */
+	.empty {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 28px 16px;
+		align-items: center;
+		box-shadow: 0 6px 20px rgba(87, 60, 160, 0.08);
+	}
+
+	.empty-t {
+		font-size: 13px;
+		color: #9A97B0;
+	}
+
+	.empty-b {
+		margin-top: 8px;
+		font-size: 11px;
+		font-weight: 600;
+		color: #6D3AF0;
+	}
+
+	/* 按天分组的账单卡 */
+	.day-card {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 14px 16px 6px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.day-hd {
+		flex-direction: row;
+		align-items: center;
+		padding-bottom: 4px;
+	}
+
+	.day-label {
+		font-size: 14px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.day-date {
+		font-size: 12px;
+		color: #9A97B0;
+		margin-left: 8px;
+	}
+
+	.day-sub {
+		font-size: 11px;
+		color: #9A97B0;
+		margin-left: auto;
+	}
+
+	.row {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 12px;
+	}
+
+	/* 行按下反馈：整行淡出一点，提示可点开详情 */
+	.row--hover {
+		opacity: 0.55;
+	}
+
+	.row-ic {
+		width: 40px;
+		height: 40px;
+		border-radius: 24px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 11px;
+	}
+
+	.row-img {
+		width: 20px;
+		height: 20px;
+	}
+
+	.row-mid {
+		flex: 1;
+	}
+
+	/* 分类名、备注（记一笔的详情）超出一行就显示省略号，避免把右侧金额挤变形。
+	   单行限制写在模板上（text 的 max-lines，蒸汽模式不支持 CSS 的 lines），这里只负责省略号 */
+	.row-name {
+		font-size: 14px;
+		font-weight: 600;
+		color: #232238;
+		text-overflow: ellipsis;
+	}
+
+	.row-sub {
+		font-size: 11px;
+		color: #9A97B0;
+		margin-top: 3px;
+		text-overflow: ellipsis;
+	}
+
+	.row-amt {
+		font-size: 15px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.row-amt--in {
+		color: #6D3AF0;
+	}
+
+	/* ===== 详情弹层 ===== */
+	/* 不做入场动画：v-if 挂载 + CSS 动画（尤其 transform）在安卓原生渲染下有起始帧竞态——
+		弹层先按最终位置画一帧再跳回起点上滑，表现为「抖动」；transform/transition 闪烁
+		也是 uni-app x 的已知修复项。瞬时出现，稳定优先 */
+	.mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: rgba(30, 20, 60, 0.45);
+	}
+
+	/* 底部弹层：只圆上两个角；自身就是 absolute，右上角的关闭标记以它为定位基准 */
+	.sheet {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-color: #FFFFFF;
+		border-radius: 24px 20px 0 0;
+		padding: 10px 20px 18px;
+		box-shadow: 0 -8px 26px rgba(30, 20, 60, 0.18);
+	}
+
+	/* 右上角关闭标记：32px 方形热区，灰色 ✕ 不抢金额的视线 */
+	.sh-close {
+		position: absolute;
+		right: 8px;
+		top: 8px;
+		width: 32px;
+		height: 32px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sh-close-t {
+		font-size: 16px;
+		color: #9A97B0;
+	}
+
+	/* 按下反馈：整块淡出一点 */
+	.sh-close--hover {
+		opacity: 0.5;
+	}
+
+	/* 顶部拖拽条：外层包一层做水平居中（比 align-self 在蒸汽模式里可靠） */
+	.handle-wrap {
+		flex-direction: row;
+		justify-content: center;
+	}
+
+	.handle {
+		width: 36px;
+		height: 4px;
+		border-radius: 2px;
+		background-color: #E6E1F3;
+	}
+
+	/* 头部：分类圆 + 名称 + 金额 + 类型胶囊，全部居中 */
+	.sh-head {
+		align-items: center;
+		margin-top: 14px;
+	}
+
+	.sh-ic {
+		width: 52px;
+		height: 52px;
+		border-radius: 26px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sh-img {
+		width: 26px;
+		height: 26px;
+	}
+
+	.sh-cat {
+		margin-top: 8px;
+		font-size: 12px;
+		color: #8B88A6;
+	}
+
+	.sh-amt {
+		margin-top: 6px;
+		font-size: 34px;
+		font-weight: 800;
+		color: #1A1B2E;
+	}
+
+	.sh-amt--in {
+		color: #6D3AF0;
+	}
+
+	.sh-type {
+		margin-top: 8px;
+		height: 22px;
+		padding-left: 10px;
+		padding-right: 10px;
+		border-radius: 11px;
+		background-color: #F7F5FC;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sh-type-t {
+		font-size: 11px;
+		color: #6E6B85;
+	}
+
+	/* 信息行：备注 / 时间 */
+	.sh-info {
+		margin-top: 16px;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: #F1EEFA;
+		padding-top: 2px;
+	}
+
+	.sh-row {
+		flex-direction: row;
+		align-items: flex-start;
+		padding-top: 11px;
+		padding-bottom: 11px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #FBFAFE;
+	}
+
+	.sh-row--last {
+		border-bottom-width: 0;
+	}
+
+	.sh-k {
+		width: 56px;
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	.sh-v {
+		flex: 1;
+		font-size: 13px;
+		color: #232238;
+	}
+
+	/* 备注为空时的浅灰占位 */
+	.sh-v--empty {
+		color: #B9B6CC;
+	}
+
+	/* 操作按钮：编辑主操作、删除次要 */
+	.sh-btns {
+		margin-top: 14px;
+		flex-direction: row;
+	}
+
+	.sh-btn-edit {
+		flex: 1.6;
+		height: 46px;
+		border-radius: 23px;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 6px 14px rgba(109, 58, 240, 0.28);
+	}
+
+	.sh-btn-edit-t {
+		font-size: 15px;
+		font-weight: 700;
+		color: #FFFFFF;
+	}
+
+	.sh-btn-del {
+		flex: 1;
+		height: 46px;
+		border-radius: 23px;
+		background-color: #FFEDEE;
+		align-items: center;
+		justify-content: center;
+		margin-left: 12px;
+	}
+
+	.sh-btn-del-t {
+		font-size: 15px;
+		font-weight: 700;
+		color: #F25555;
+	}
+
+	.sh-btn--hover {
+		opacity: 0.7;
+	}
+</style>

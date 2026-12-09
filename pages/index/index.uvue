@@ -1,0 +1,165 @@
+<template>
+	<view class="page" :style="pageStyle">
+		<!-- 页面背景：预生成的渐变图（蒸汽模式不支持 CSS 渐变），铺满整个壳，四个 tab 共用。
+			background-color 仍是底色兜底，图未加载完时不会闪白 -->
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<!-- 自定义导航：状态栏占位，避免内容顶进状态栏 -->
+		<status-bar />
+		<view class="page-body">
+			<view v-if="active === 0" class="page-panel">
+				<tab-home />
+			</view>
+			<view v-else-if="active === 1" class="page-panel">
+				<tab-bank />
+			</view>
+			<view v-else-if="active === 2" class="page-panel">
+				<tab-exam />
+			</view>
+			<view v-else class="page-panel">
+				<tab-config />
+			</view>
+		</view>
+		<!-- 自定义悬浮胶囊 tab 栏 + 紫色 AI 圆钮，不走 pages.json 的 tabBar -->
+		<pill-tab-bar :tabs="tabs" :width="windowWidth" :current="active" @change="onTabChange" @fab="onFab" />
+		<!-- AI 悬浮球：始终显示（与 AI 模式无关）；点球进入记一笔。
+			对话框打开期间悬浮球隐藏，关闭后重新出现。窗口尺寸由页面 onResize 传下去，
+			旋转/分屏/桌面缩放时球重新吸附，不会飘出屏幕 -->
+		<ai-float-ball v-if="!chatVisible" :win-width="windowWidth" :win-height="windowHeight" @open="onFloatOpen"></ai-float-ball>
+		<ai-chat-sheet v-if="chatVisible" @close="onAiClose"></ai-chat-sheet>
+	</view>
+</template>
+
+<script setup>
+	import { billSheetVisible } from '@/common/bill-sheet.js'
+	import { appMode } from '@/common/ai-config.js'
+
+	// 底部 tab 配置。icon 是细线稿（未选中），activeIcon 是紫色实心图标（选中），
+	// text 显示在图标下方，也用作导航栏标题
+	const icon = (name) => '/static/tabbar/' + name + '.png'
+	const tabs = [
+		{ key: 'home', text: '首页', icon: icon('home'), activeIcon: icon('home-active') },
+		{ key: 'report', text: '报表', icon: icon('report'), activeIcon: icon('report-active') },
+		{ key: 'bill', text: '账单', icon: icon('bill'), activeIcon: icon('bill-active') },
+		{ key: 'config', text: '配置', icon: icon('gear'), activeIcon: icon('gear-active') }
+	]
+	const active = ref(0)
+
+	// 四个 tab 共用这一个页面，背景不随 tab 变化。从别的页面跳到指定 tab 用：
+	// uni.reLaunch({ url: '/pages/index/index?tab=bill' })
+	// 欢迎页倒计时结束/跳过后 reLaunch 到这里，onLoad 只处理定位到指定 tab
+	onLoad((options) => {
+		const key = options instanceof Map ? options.get('tab') : options?.tab
+		const index = tabs.findIndex((tab) => tab.key === key)
+		if (index > 0) {
+			active.value = index
+		}
+	})
+
+	// 系统返回键 / 手势返回（from=backbutton）：首页是栈底页面、没有上一页，
+	// 默认返回行为就是退出应用。AI 对话框、账单详情弹层开着时先关它们
+	// （return true 吃掉这次返回），让「返回」的语义是收起弹层而不是退出应用
+	onBackPress(() => {
+		if (chatVisible.value) {
+			chatVisible.value = false
+			return true
+		}
+		if (billSheetVisible.value) {
+			billSheetVisible.value = false
+			return true
+		}
+		return false
+	})
+
+	// AI 对话框：底部紫色圆钮点按打开，遮罩/✕/系统返回关闭
+	const chatVisible = ref(false)
+	const onAiClose = () => {
+		chatVisible.value = false
+	}
+
+	// AI 悬浮球点按 = 进入记一笔（与底部圆钮的功能互换）
+
+	// 窗口宽高变化时（折叠屏开合、分屏、旋转、PC 上拖动窗口）把新尺寸交给 tab 栏和内容区，
+	// 悬浮球也靠这两个值重新吸附；一开始是 0，表示由各组件自己取当前窗口尺寸
+	const windowWidth = ref(0)
+	const windowHeight = ref(0)
+	onResize((options) => {
+		windowWidth.value = options.size.windowWidth
+		windowHeight.value = options.size.windowHeight
+	})
+
+	// 壳页面最小高度（仅微信小程序）：
+	// 小程序 page 根节点没有高度、也不是 flex 容器，只写 flex:1 时整页高度等于内容高度，
+	// 内容少的 tab 会把底部 tab 栏顶到屏幕中间（Android App 由页面容器撑满，无此问题）。
+	// 高度直接取 screenHeight（整块屏幕）：自定义导航下 windowHeight 的口径在机型间不一致
+	// （有的机型已把状态栏算进 windowHeight），旧的「windowHeight + statusBarHeight」会把
+	// 整页撑高一个状态栏，底部 tab 栏连同安全区留白被推到可视区之外——留白怎么调都看不见
+	const winInfo = uni.getWindowInfo()
+	// #ifdef MP-WEIXIN
+	const pageStyle = computed(() => ({
+		minHeight: winInfo.screenHeight + 'px'
+	}))
+	// #endif
+	// #ifndef MP-WEIXIN
+	const pageStyle = computed(() => ({}))
+	// #endif
+
+	const onTabChange = (index) => {
+		active.value = index
+	}
+
+	// 紫色圆钮 = AI 对话框入口（与 AI 悬浮球的功能互换）。
+	// AI 模式未开启时不打开对话框，只提示去配置页开启
+	const onFab = () => {
+		if (appMode.value !== 1) {
+			uni.showToast({ title: 'AI模式未开启，请先在配置页开启', icon: 'none' })
+			return
+		}
+		chatVisible.value = true
+	}
+
+	// 悬浮球点按 =「记一笔」入口，跳独立的记账页
+	const onFloatOpen = () => {
+		uni.navigateTo({ url: '/pages/record/record' })
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	/* 状态栏占位：自定义导航后内容为沉浸式，垫在状态栏下面 */
+
+	.page-body {
+		flex: 1;
+		position: relative;
+	}
+
+	/* 只做透明度动画：内容里如果有 fixed 定位的元素，不会被 transform 影响 */
+	.page-panel {
+		flex: 1;
+		animation-name: page-fade-in;
+		animation-duration: 0.22s;
+		animation-timing-function: ease-out;
+	}
+
+	@keyframes page-fade-in {
+		0% {
+			opacity: 0;
+		}
+
+		100% {
+			opacity: 1;
+		}
+	}
+</style>

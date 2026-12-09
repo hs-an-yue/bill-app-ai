@@ -1,0 +1,463 @@
+<template>
+	<view class="page">
+		<image class="page-bg" src="/static/bg/page-bg.png" mode="aspectFill"></image>
+		<status-bar />
+
+		<!-- 顶部栏：左「返回」，标题居中，写法同记一笔页 -->
+		<view class="nav">
+			<view class="nav-side nav-side--back" hover-class="nav-side--hover" :hover-stay-time="80" @click="onClose">
+				<text class="nav-back-text">返回</text>
+			</view>
+			<text class="nav-title">数据导出</text>
+			<view class="nav-side nav-side--pad"></view>
+		</view>
+
+		<scroll-view class="body" direction="vertical" :show-scrollbar="false">
+			<!-- 导出范围卡：月/年切换 + 时间选择 -->
+			<view class="card">
+				<text class="card-title">导出范围</text>
+				<view class="seg">
+					<view class="seg-item" :class="{ 'seg-on': mode === 0 }" @click="setMode(0)">
+						<text class="seg-t" :class="{ 'seg-t-on': mode === 0 }">按月导出</text>
+					</view>
+					<view class="seg-item" :class="{ 'seg-on': mode === 1 }" @click="setMode(1)">
+						<text class="seg-t" :class="{ 'seg-t-on': mode === 1 }">按年导出</text>
+					</view>
+				</view>
+				<!-- 切月/年时 picker 的粒度跟着换（fields=month/year） -->
+				<picker mode="date" :fields="mode === 0 ? 'month' : 'year'" :value="pickerValue" @change="onTimePick">
+					<view class="time-chip">
+						<image class="time-chip-ic" src="/static/record/icon-calendar.png" mode="aspectFit"></image>
+						<text class="time-chip-t">{{ rangeLabel }}</text>
+					</view>
+				</picker>
+			</view>
+
+			<!-- 汇总卡：笔数/收入/支出三列。无标题：上面「导出范围」已交代语境，行内标签自明 -->
+			<view class="card">
+				<view class="stat-row">
+					<view class="stat-c">
+						<text class="stat-k">笔数</text>
+						<text class="stat-v">{{ rows.length }}</text>
+					</view>
+					<view class="stat-c">
+						<text class="stat-k">收入</text>
+						<text class="stat-v stat-v--in">¥{{ incomeSum }}</text>
+					</view>
+					<view class="stat-c">
+						<text class="stat-k">支出</text>
+						<text class="stat-v">¥{{ expenseSum }}</text>
+					</view>
+				</view>
+			</view>
+
+			<!-- 逐笔明细卡：与导出文件一一对应，导出前先看清都有什么。
+				行样式同账单页列表：图标 + 分类 + 备注/时间 + 金额 -->
+			<view class="card">
+				<text class="card-title">本次导出内容</text>
+				<view v-if="rows.length > 0" class="prev-list">
+					<view v-for="(row, index) in rows" :key="index" class="prev-row">
+						<view class="p-ic" :style="{ backgroundColor: catOf(row.key).tint }">
+							<image class="p-img" :src="catOf(row.key).icon" mode="aspectFit"></image>
+						</view>
+						<view class="p-mid">
+							<text class="p-name" max-lines="1">{{ row.name }}</text>
+							<text class="p-sub" max-lines="1">{{ prevSub(row) }}</text>
+						</view>
+						<text class="p-amt" :class="{ 'p-amt--in': row.income }">{{ row.income ? '+ ¥' : '− ¥' }}{{ row.amt.toFixed(2) }}</text>
+					</view>
+				</view>
+				<text v-else class="list-empty">该时间段暂无账单记录，换个时间试试</text>
+			</view>
+		</scroll-view>
+
+		<!-- 底部操作：导出 Excel（xlsx） -->
+		<view class="act-bar">
+			<view class="act-xls" hover-class="act--hover" :hover-stay-time="80" @click="onShareExcel">
+				<text class="act-xls-t">导出 Excel</text>
+			</view>
+		</view>
+		<view class="safe-bottom" :style="safeBottomStyle"></view>
+	</view>
+</template>
+
+<script setup>
+	import { billDays } from '@/common/bills.js'
+	import { listMonths } from '@/common/bills-repo.js'
+	import { catByKey } from '@/common/cats.js'
+	import { shareExcel } from '@/common/export.js'
+	import { pad2 } from '@/common/utils.js'
+	// #ifdef MP-WEIXIN
+	import { safeAreaBottomPx } from '@/common/utils.js'
+	// #endif
+
+	// 行图标/底色反查（同账单页写法）
+	const catOf = (key) => catByKey[key] || catByKey['qita']
+
+	// 副行文案：备注 · MM-DD HH:mm（备注为空就只显示时间）
+	const prevSub = (row) => {
+		const t = String(row.time).substring(5, 16)
+		return row.sub === '' ? t : row.sub + ' · ' + t
+	}
+
+	// 导出模式：0 按月 / 1 按年。默认定位到最近有账单的月份（没有记录时回退到今天所在月份）——
+	// 之前写死 2025-11 占位，页面打开就是空数据、导不出 Excel
+	const mode = ref(0)
+	const now = new Date()
+	const months = listMonths()
+	const latestYm = months.length > 0 ? months[months.length - 1] : ''
+	const year = ref(latestYm !== '' ? parseInt(latestYm.substring(0, 4)) : now.getFullYear())
+	const month = ref(latestYm !== '' ? parseInt(latestYm.substring(5, 7)) : now.getMonth() + 1)
+
+	const pickerValue = computed(() => (mode.value === 0 ? year.value + '-' + pad2(month.value) : String(year.value)))
+	const rangeLabel = computed(() => (mode.value === 0 ? year.value + '年' + month.value + '月' : year.value + '年'))
+	const rangeSuffix = computed(() => (mode.value === 0 ? String(year.value) + pad2(month.value) : String(year.value)))
+
+	const setMode = (v) => {
+		mode.value = v
+	}
+
+	const onTimePick = (e) => {
+		const v = e.detail && e.detail.value ? String(e.detail.value) : ''
+		if (v === '') return
+		if (mode.value === 0) {
+			const p = v.split('-')
+			if (p.length >= 2) {
+				year.value = parseInt(p[0])
+				month.value = parseInt(p[1])
+			}
+		} else {
+			year.value = parseInt(v)
+		}
+	}
+
+	// 范围过滤：按记录 time（yyyy-MM-dd HH:mm:ss）前缀匹配，月导出比 'yyyy-MM'、年导出比 'yyyy'。
+	// 不能拿 rangeSuffix（'202511' 无分隔格式）来匹配，否则永远比不中 time；它只用于拼导出文件名
+	const rows = computed(() => {
+		const prefix = mode.value === 0 ? String(year.value) + '-' + pad2(month.value) : String(year.value)
+		const out = []
+		const days = billDays.value
+		for (let i = 0; i < days.length; i++) {
+			const rs = days[i].rows
+			for (let j = 0; j < rs.length; j++) {
+				if (String(rs[j].time).indexOf(prefix) === 0) out.push(rs[j])
+			}
+		}
+		return out
+	})
+
+	const incomeSum = computed(() => {
+		let s = 0
+		for (let i = 0; i < rows.value.length; i++) {
+			if (rows.value[i].income) s += rows.value[i].amt
+		}
+		return s.toFixed(2)
+	})
+	const expenseSum = computed(() => {
+		let s = 0
+		for (let i = 0; i < rows.value.length; i++) {
+			if (!rows.value[i].income) s += rows.value[i].amt
+		}
+		return s.toFixed(2)
+	})
+
+	// 空范围直接拦在 UI 上，不生成空文件
+	const onShareExcel = () => {
+		if (rows.value.length === 0) {
+			uni.showToast({ title: '该时间段暂无账单记录', icon: 'none' })
+			return
+		}
+		shareExcel(rows.value, rangeSuffix.value, (ok, msg) => {
+			if (!ok) uni.showToast({ title: msg, icon: 'none' })
+		})
+	}
+
+	// 底部安全区垫高（仅微信小程序）：CSS 变量在小程序端不可靠，按机型内联给高度
+	// #ifdef MP-WEIXIN
+	const safeBottomStyle = computed(() => {
+		// 取不到安全区时返回空对象，回落到下方 MP-WEIXIN 样式块里的 env(safe-area-inset-bottom)
+		const b = safeAreaBottomPx()
+		return b > 0 ? { height: b + 'px' } : {}
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	const safeBottomStyle = computed(() => ({}))
+	// #endif
+
+	const onClose = () => {
+		uni.navigateBack()
+	}
+</script>
+
+<style>
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: #F7F5FC;
+	}
+
+	.page-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+
+	/* 顶部栏（与记一笔页同一套写法） */
+	.nav {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-side {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.nav-side--hover {
+		opacity: 0.45;
+	}
+
+	.nav-side--back {
+		width: 72px;
+		align-items: flex-start;
+	}
+
+	.nav-back-text {
+		height: 44px;
+		line-height: 44px;
+		margin-left: 16px;
+		font-size: 15px;
+		font-weight: 500;
+		color: #232238;
+	}
+
+	.nav-side--pad {
+		width: 72px;
+	}
+
+	.nav-title {
+		flex: 1;
+		height: 44px;
+		line-height: 44px;
+		text-align: center;
+		font-size: 17px;
+		font-weight: 600;
+		color: #1A1B2E;
+	}
+
+	.body {
+		flex: 1;
+	}
+
+	/* 白卡通用（同记一笔页金额卡） */
+	.card {
+		margin: 14px 16px 0;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 16px;
+		box-shadow: 0 2px 14px rgba(87, 60, 160, 0.08);
+	}
+
+	.card-title {
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	/* 月/年切换：灰底轨道 + 白色选中胶囊，同记一笔页出入账分段 */
+	.seg {
+		margin-top: 14px;
+		height: 38px;
+		border-radius: 19px;
+		background-color: #EDE9F8;
+		flex-direction: row;
+		padding: 3px;
+	}
+
+	.seg-item {
+		flex: 1;
+		border-radius: 16px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.seg-on {
+		background-color: #FFFFFF;
+		box-shadow: 0 2px 6px rgba(87, 60, 160, 0.12);
+	}
+
+	.seg-t {
+		font-size: 13px;
+		color: #6E6B85;
+	}
+
+	.seg-t-on {
+		font-weight: 700;
+		color: #6D3AF0;
+	}
+
+	/* 时间选择胶囊：白底描边，同账单页月份按钮 */
+	.time-chip {
+		margin-top: 14px;
+		height: 38px;
+		border-radius: 19px;
+		background-color: #FFFFFF;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E7E2F5;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.time-chip-ic {
+		width: 14px;
+		height: 14px;
+		margin-right: 6px;
+	}
+
+	.time-chip-t {
+		font-size: 14px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	/* 三列统计：独立成卡，作为卡内首个元素不再留顶部间距 */
+	.stat-row {
+		flex-direction: row;
+	}
+
+	.stat-c {
+		flex: 1;
+		align-items: center;
+	}
+
+	.stat-k {
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	.stat-v {
+		margin-top: 5px;
+		font-size: 16px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.stat-v--in {
+		color: #6D3AF0;
+	}
+
+	.list-empty {
+		margin-top: 12px;
+		text-align: center;
+		font-size: 12px;
+		color: #B9B6CC;
+	}
+
+	/* 逐笔明细列表（与导出文件一一对应），行样式同账单页列表 */
+	.prev-list {
+		margin-top: 12px;
+	}
+
+	.prev-row {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F7F5FC;
+	}
+
+	.p-ic {
+		width: 36px;
+		height: 36px;
+		border-radius: 20px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 10px;
+	}
+
+	.p-img {
+		width: 18px;
+		height: 18px;
+	}
+
+	.p-mid {
+		flex: 1;
+	}
+
+	.p-name {
+		font-size: 14px;
+		font-weight: 600;
+		color: #232238;
+		text-overflow: ellipsis;
+	}
+
+	.p-sub {
+		margin-top: 2px;
+		font-size: 11px;
+		color: #9A97B0;
+		text-overflow: ellipsis;
+	}
+
+	.p-amt {
+		font-size: 14px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.p-amt--in {
+		color: #6D3AF0;
+	}
+
+	/* 底部操作栏：单个「导出 Excel」主按钮 */
+	.act-bar {
+		background-color: #FFFFFF;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: #EFEBFA;
+		padding: 10px 16px;
+		flex-direction: row;
+	}
+
+	.act-xls {
+		flex: 1;
+		height: 46px;
+		border-radius: 23px;
+		background-color: #6D3AF0;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 6px 14px rgba(109, 58, 240, 0.28);
+	}
+
+	.act-xls-t {
+		font-size: 15px;
+		font-weight: 700;
+		color: #FFFFFF;
+	}
+
+	/* 按下反馈：统一淡出 */
+	.act--hover {
+		opacity: 0.7;
+	}
+
+	/* 底部安全区 */
+	.safe-bottom {
+		background-color: #FFFFFF;
+		height: var(--uni-safe-area-inset-bottom);
+	}
+
+	/* #ifdef MP-WEIXIN */
+	/* 小程序端 var(--uni-safe-area-inset-bottom) 取不到（height 归零），用机型安全区环境变量 */
+	.safe-bottom {
+		height: env(safe-area-inset-bottom);
+	}
+	/* #endif */
+</style>

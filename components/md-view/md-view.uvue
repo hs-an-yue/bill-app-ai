@@ -1,0 +1,200 @@
+<template>
+	<view class="md">
+		<view v-for="(b, i) in blocks" :key="i" class="md-b">
+			<!-- 标题 -->
+			<text v-if="b.type === 'h'" class="md-h">
+				<text v-for="(s, j) in b.spans" :key="j" :style="s.style">{{ s.text }}</text>
+			</text>
+			<!-- 段落 -->
+			<text v-else-if="b.type === 'p'" class="md-p">
+				<text v-for="(s, j) in b.spans" :key="j" :style="s.style">{{ s.text }}</text>
+			</text>
+			<!-- 列表（有序/无序共用） -->
+			<view v-else-if="b.type === 'ul'" class="md-ul">
+				<view v-for="(it, j) in b.items" :key="j" class="md-li">
+					<view class="md-li-mark">
+						<text class="md-mark">{{ it.mark }}</text>
+					</view>
+					<view class="md-li-body">
+						<text class="md-li-t">
+							<text v-for="(s, k) in it.spans" :key="k" :style="s.style">{{ s.text }}</text>
+						</text>
+					</view>
+				</view>
+			</view>
+			<!-- 代码块 -->
+			<view v-else-if="b.type === 'code'" class="md-code">
+				<text v-for="(line, j) in b.lines" :key="j" class="md-code-t">{{ line }}</text>
+			</view>
+			<!-- 引用 -->
+			<view v-else-if="b.type === 'quote'" class="md-quote">
+				<text class="md-quote-t">
+					<text v-for="(s, j) in b.spans" :key="j" :style="s.style">{{ s.text }}</text>
+				</text>
+			</view>
+			<!-- 表格 -->
+			<view v-else-if="b.type === 'table'" class="md-table">
+				<view class="md-tr md-thead">
+					<view v-for="(cell, j) in b.headers" :key="j" class="md-td">
+						<text class="md-th" :style="{ textAlign: b.aligns[j] }">
+							<text v-for="(s, k) in cell" :key="k" :style="s.style">{{ s.text }}</text>
+						</text>
+					</view>
+				</view>
+				<view v-for="(row, r) in b.rows" :key="r" class="md-tr">
+					<view v-for="(cell, j) in row" :key="j" class="md-td">
+						<text class="md-td-t" :style="{ textAlign: b.aligns[j] }">
+							<text v-for="(s, k) in cell" :key="k" :style="s.style">{{ s.text }}</text>
+						</text>
+					</view>
+				</view>
+			</view>
+			<!-- 图表卡：AI 汇总类回答末尾的 :::charts 标记，数据由 bill-charts 查仓储 -->
+			<view v-else-if="b.type === 'charts'" class="md-charts">
+				<bill-charts :ym="b.ym"></bill-charts>
+			</view>
+			<!-- 分隔线 -->
+			<view v-else class="md-hr"></view>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	import { computed } from 'vue'
+	import { parseMarkdown } from '@/common/markdown.js'
+
+	// AI 回复的 Markdown 渲染：解析成块 + 行内片段，用 view/text 渲染（四端一致，不依赖 rich-text）。
+	// 嵌套 text 不继承父样式，所以每个片段的行内样式由 common/markdown.js 完整给出。
+	const props = defineProps({
+		text: { type: String, default: '' }
+	})
+
+	const blocks = computed(() => parseMarkdown(props.text))
+</script>
+
+<style>
+	.md {
+		flex-direction: column;
+	}
+
+	.md-b {
+		margin-bottom: 4px;
+	}
+
+	.md-h {
+		font-size: 15px;
+		font-weight: 700;
+		line-height: 22px;
+	}
+
+	.md-p {
+		font-size: 13px;
+		line-height: 19px;
+	}
+
+	.md-ul {
+		flex-direction: column;
+	}
+
+	.md-li {
+		flex-direction: row;
+		margin-top: 3px;
+	}
+
+	.md-li-mark {
+		width: 18px;
+	}
+
+	.md-mark {
+		font-size: 13px;
+		line-height: 19px;
+		color: #8B88A6;
+	}
+
+	.md-li-body {
+		flex: 1;
+	}
+
+	.md-li-t {
+		font-size: 13px;
+		line-height: 19px;
+	}
+
+	.md-code {
+		margin-top: 4px;
+		margin-bottom: 4px;
+		background-color: #F1EEFA;
+		border-radius: 8px;
+		padding: 8px;
+	}
+
+	.md-code-t {
+		font-size: 12px;
+		line-height: 18px;
+		color: #1A1B2E;
+	}
+
+	.md-quote {
+		margin-top: 4px;
+		border-left-width: 3px;
+		border-left-style: solid;
+		border-left-color: #D9D2F0;
+		padding-left: 8px;
+	}
+
+	.md-quote-t {
+		font-size: 13px;
+		line-height: 19px;
+	}
+
+	/* 表格：等宽列 + 细分割线，紧凑排版适配聊天气泡 */
+	/* 图表卡：占满气泡可用宽度，上下留一点间距 */
+	.md-charts {
+		margin-top: 6px;
+		margin-bottom: 2px;
+	}
+
+	.md-table {
+		margin-top: 4px;
+		margin-bottom: 4px;
+		border-radius: 8px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #F1EEFA;
+		overflow: hidden;
+	}
+
+	.md-tr {
+		flex-direction: row;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: #F1EEFA;
+	}
+
+	.md-thead {
+		background-color: #F7F5FC;
+	}
+
+	.md-td {
+		flex: 1;
+		padding: 5px;
+	}
+
+	.md-th {
+		font-size: 12px;
+		line-height: 17px;
+		font-weight: 700;
+	}
+
+	.md-td-t {
+		font-size: 12px;
+		line-height: 17px;
+	}
+
+	.md-hr {
+		height: 1px;
+		background-color: #EFEBFA;
+		margin-top: 8px;
+		margin-bottom: 8px;
+	}
+</style>

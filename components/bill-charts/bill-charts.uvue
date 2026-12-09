@@ -1,0 +1,129 @@
+<template>
+	<!-- 收支分类图表卡：AI 回答里的「本月收支」类汇总，按 :::charts YYYY-MM 标记渲染。
+	     数据直接从账单仓储聚合（与报表页同源），模型只负责输出月份标记，不参与算术。 -->
+	<view class="charts">
+		<!-- 支出 -->
+		<view class="charts-row">
+			<pie-chart :cid="expenseId" :segments="expenseSegs" center-label="支出" :center-value="expenseText"></pie-chart>
+			<view class="charts-legend">
+				<text class="charts-title">支出分类</text>
+				<view v-if="expenseSegs.length === 0" class="charts-empty">
+					<text class="charts-empty-t">该月暂无支出</text>
+				</view>
+				<view v-for="(c, i) in expenseSegs" :key="c.key" class="legend-row">
+					<view class="legend-dot" :style="{ backgroundColor: c.color }"></view>
+					<text class="legend-name" max-lines="1">{{ c.name }}</text>
+					<text class="legend-pct">{{ c.pct }}%</text>
+				</view>
+			</view>
+		</view>
+		<!-- 收入 -->
+		<view class="charts-row charts-row--gap">
+			<pie-chart :cid="incomeId" :segments="incomeSegs" center-label="收入" :center-value="incomeText"></pie-chart>
+			<view class="charts-legend">
+				<text class="charts-title">收入分类</text>
+				<view v-if="incomeSegs.length === 0" class="charts-empty">
+					<text class="charts-empty-t">该月暂无收入</text>
+				</view>
+				<view v-for="(c, i) in incomeSegs" :key="c.key" class="legend-row">
+					<view class="legend-dot" :style="{ backgroundColor: c.color }"></view>
+					<text class="legend-name" max-lines="1">{{ c.name }}</text>
+					<text class="legend-pct">{{ c.pct }}%</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	import { computed } from 'vue'
+	import { aggregateMonth } from '@/common/bills-repo.js'
+	import { billRevision } from '@/common/bills.js'
+	import { formatMoney } from '@/common/utils.js'
+	import { segmentsOf, PALETTE } from '@/common/charts.js'
+
+	const props = defineProps({
+		// 统计月份 YYYY-MM
+		ym: { type: String, default: '' }
+	})
+
+
+	// 同页面可能有多张图表卡（多条历史消息）：canvas id 必须唯一
+	const uid = 'pc' + Date.now().toString(36) + Math.floor(Math.random() * 100000).toString(36)
+	const expenseId = uid + 'e'
+	const incomeId = uid + 'i'
+
+	// 依赖 billRevision：账单增删 / 恢复后自动重新聚合
+	const agg = computed(() => {
+		billRevision.value
+		return aggregateMonth(props.ym)
+	})
+
+	const toSegs = (list) => segmentsOf(list, 5)
+
+	const expenseSegs = computed(() => toSegs(agg.value.expenseByCat))
+	const incomeSegs = computed(() => toSegs(agg.value.incomeByCat))
+	const expenseText = computed(() => '¥' + formatMoney(agg.value.expense))
+	const incomeText = computed(() => '¥' + formatMoney(agg.value.income))
+</script>
+
+<style>
+	.charts {
+		margin-top: 8px;
+	}
+
+	.charts-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.charts-row--gap {
+		margin-top: 10px;
+	}
+
+	.charts-legend {
+		flex: 1;
+		margin-left: 10px;
+	}
+
+	.charts-title {
+		font-size: 12px;
+		font-weight: 700;
+		color: #232238;
+	}
+
+	.charts-empty {
+		margin-top: 6px;
+	}
+
+	.charts-empty-t {
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	.legend-row {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 4px;
+	}
+
+	.legend-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 4px;
+		margin-right: 5px;
+	}
+
+	.legend-name {
+		flex: 1;
+		font-size: 11px;
+		color: #6E6B85;
+		text-overflow: ellipsis;
+	}
+
+	.legend-pct {
+		font-size: 11px;
+		font-weight: 700;
+		color: #232238;
+	}
+</style>

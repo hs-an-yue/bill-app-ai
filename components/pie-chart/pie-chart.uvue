@@ -1,0 +1,196 @@
+<template>
+	<!-- 环形图（分段圆弧）：
+	     · 微信小程序：WebView 渲染，用 CSS conic-gradient 画环（外圆渐变 + 内圆挖孔），不依赖 canvas；
+	     · App / 鸿蒙：蒸汽模式不能用 CSS 渐变，用 canvas 2d 绘制。
+	     中心文字用 view 叠加（字体渲染跨端更一致）。
+	     segments: [{ name, amt, pct, color }]，角度按 amt 占比换算 -->
+	<view class="pie">
+		<!-- #ifdef MP-WEIXIN -->
+		<view class="pie-ring" :style="ringStyle">
+			<view class="pie-hole"></view>
+		</view>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<canvas :id="cid" class="pie-canvas"></canvas>
+		<!-- #endif -->
+		<view class="pie-center">
+			<text class="pie-center-k">{{ centerLabel }}</text>
+			<text class="pie-center-v">{{ centerValue }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup>
+	import { getCurrentInstance, nextTick, onMounted, onUnmounted } from 'vue'
+	import { conicGradientOf } from '@/common/charts.js'
+
+	const props = defineProps({
+		// 组件内 canvas 的 id：同页面有多个图表时必须唯一（小程序端不用，保留给 App 端）
+		cid: { type: String, required: true },
+		// [{ name, amt, pct, color }]
+		segments: { type: Array, default: () => [] },
+		centerLabel: { type: String, default: '' },
+		centerValue: { type: String, default: '' }
+	})
+
+	const SIZE = 120
+	const instance = getCurrentInstance()
+
+	// 小程序端：扇区 → conic-gradient；空数据回落到底环纯色
+	const ringStyle = computed(() => {
+		const g = conicGradientOf(props.segments)
+		return { background: g === '' ? '#F1EEFA' : g }
+	})
+
+	// ===== App / 鸿蒙：canvas 绘制（带重试，避免组件刚挂载时画布未就绪） =====
+	let retryTimer = 0
+	let retried = 0
+	const cancelRetry = () => {
+		if (retryTimer !== 0) {
+			clearTimeout(retryTimer)
+			retryTimer = 0
+		}
+	}
+	const scheduleRetry = () => {
+		if (retried >= 3) return
+		retried++
+		cancelRetry()
+		retryTimer = setTimeout(() => {
+			retryTimer = 0
+			draw()
+		}, retried === 1 ? 200 : 600)
+	}
+
+	const draw = () => {
+		const list = Array.isArray(props.segments) ? props.segments : []
+		let total = 0
+		for (let i = 0; i < list.length; i++) total += Number(list[i].amt) || 0
+		uni.createCanvasContextAsync({
+			id: props.cid,
+			component: instance.proxy,
+			success: (context) => {
+				const ctx = context.getContext('2d')
+				const canvas = ctx.canvas
+				// 画布还没完成布局时重试，避免画出空白
+				if (canvas == null) {
+					scheduleRetry()
+					return
+				}
+				// 高清屏：物理像素放大后整体缩放一次
+				const dpr = uni.getDeviceInfo().devicePixelRatio != null ? uni.getDeviceInfo().devicePixelRatio : 1
+				canvas.width = SIZE * dpr
+				canvas.height = SIZE * dpr
+				ctx.scale(dpr, dpr)
+				ctx.clearRect(0, 0, SIZE, SIZE)
+
+				const cx = SIZE / 2
+				const cy = SIZE / 2
+				const radius = 46
+				const lineWidth = 13
+				// 底环（无数据时的灰色整圈）
+				ctx.beginPath()
+				ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+				ctx.lineWidth = lineWidth
+				ctx.strokeStyle = '#F1EEFA'
+				ctx.stroke()
+
+				if (total <= 0 || list.length === 0) return
+				let start = -Math.PI / 2 // 12 点方向起画
+				for (let i = 0; i < list.length; i++) {
+					const seg = list[i]
+					const amt = Number(seg.amt) || 0
+					if (amt <= 0) continue
+					const angle = (amt / total) * Math.PI * 2
+					ctx.beginPath()
+					ctx.arc(cx, cy, radius, start, start + angle)
+					ctx.lineWidth = lineWidth
+					ctx.strokeStyle = seg.color
+					ctx.lineCap = 'butt'
+					ctx.stroke()
+					start += angle
+				}
+			},
+			fail: () => {
+				// 画布还没准备好：稍后重试；多次失败则放弃（中心文字与图例仍在）
+				scheduleRetry()
+			}
+		})
+	}
+
+	onMounted(() => {
+		// 等一帧确保 canvas 已布局
+		nextTick(() => {
+			setTimeout(() => draw(), 30)
+		})
+	})
+
+	onUnmounted(() => {
+		cancelRetry()
+	})
+
+	// 数据变化（切月、账单增删后重新聚合）时重绘
+	watch(
+		() => props.segments,
+		() => {
+			// #ifdef MP-WEIXIN
+			// 小程序端由 ringStyle 响应式更新，无需重绘
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			draw()
+			// #endif
+		},
+		{ deep: true }
+	)
+</script>
+
+<style>
+	.pie {
+		width: 120px;
+		height: 120px;
+		position: relative;
+	}
+
+	.pie-canvas {
+		width: 120px;
+		height: 120px;
+	}
+
+	/* 小程序端：conic-gradient 外圆 + 内圆挖孔组成环形（环宽 13px，与 canvas 版一致） */
+	.pie-ring {
+		width: 120px;
+		height: 120px;
+		border-radius: 60px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.pie-hole {
+		width: 94px;
+		height: 94px;
+		border-radius: 47px;
+		background-color: #FFFFFF;
+	}
+
+	.pie-center {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 120px;
+		height: 120px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.pie-center-k {
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	.pie-center-v {
+		margin-top: 2px;
+		font-size: 13px;
+		font-weight: 700;
+		color: #232238;
+	}
+</style>

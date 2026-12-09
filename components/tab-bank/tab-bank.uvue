@@ -1,0 +1,565 @@
+<template>
+	<scroll-view class="rp-scroll" direction="vertical" :show-scrollbar="false">
+		<view class="rp">
+			<!-- 月份选择器：切换后总览、分类占比、趋势全部联动 -->
+			<view class="month">
+				<picker mode="date" fields="month" :value="pickerValue" @change="onMonthPick">
+					<view class="month-btn">
+						<text class="month-btn-text">{{ monthLabel }}</text>
+					</view>
+				</picker>
+			</view>
+
+			<!-- 支出/收入切换 -->
+			<view class="seg">
+				<view class="seg-item" :class="{ 'seg-on': seg === 0 }" @click="setSeg(0)">
+					<text class="seg-t" :class="{ 'seg-t-on': seg === 0 }">支出</text>
+				</view>
+				<view class="seg-item" :class="{ 'seg-on': seg === 1 }" @click="setSeg(1)">
+					<text class="seg-t" :class="{ 'seg-t-on': seg === 1 }">收入</text>
+				</view>
+			</view>
+
+			<!-- 总览紫卡：数据来自仓储按月聚合 -->
+			<view class="hero">
+				<image class="hero-bg" src="/static/home/hero-bg.png" mode="scaleToFill"></image>
+				<view class="hero-body">
+					<text class="hero-k">{{ seg === 0 ? '本月支出' : '本月收入' }}</text>
+					<text class="hero-v">{{ heroAmount }}</text>
+					<view class="hero-split">
+						<view class="hero-c">
+							<text class="hero-ck">{{ seg === 0 ? '本月收入' : '本月支出' }}</text>
+							<text class="hero-cm">{{ heroSubAmount }}</text>
+						</view>
+						<view class="hero-c hero-c2">
+							<text class="hero-ck">本月结余</text>
+							<text class="hero-cm">{{ heroBalance }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<!-- 分类占比：横向占比条（蒸汽模式纯 view 实现，替代静态环形图） -->
+			<view class="card">
+				<view class="card-hd">
+					<text class="card-title">{{ seg === 0 ? '支出分类' : '收入分类' }}</text>
+					<text class="card-sub">{{ monthLabel }}</text>
+				</view>
+				<view v-if="cats.length === 0" class="empty">
+					<text class="empty-t">该月暂无{{ seg === 0 ? '支出' : '收入' }}记录</text>
+				</view>
+				<view v-for="(c, index) in cats" :key="c.key" class="cat-row">
+					<view class="cat-hd">
+						<view class="cat-ic" :style="{ backgroundColor: catTint(c.iconKey) }">
+							<image class="cat-img" :src="catIcon(c.iconKey)" mode="aspectFit"></image>
+						</view>
+						<text class="cat-name">{{ c.name }}</text>
+						<text class="cat-pct">{{ c.pct }}%</text>
+						<text class="cat-amt">{{ c.amountText }}</text>
+					</view>
+					<view class="bar-track">
+						<view class="bar-fill" :style="{ width: c.pct + '%', backgroundColor: c.color }"></view>
+					</view>
+				</view>
+			</view>
+
+			<!-- 近 6 个月趋势：以所选月份为末月，点柱子查看当月收支 -->
+			<view class="card">
+				<view class="card-hd">
+					<text class="card-title">近 6 个月趋势</text>
+				</view>
+				<view class="tip2">
+					<text class="tip2-m">{{ selMonth.label }}</text>
+					<view class="tip2-item">
+						<view class="lg-dot lg-dot-ex"></view>
+						<text class="tip2-t">支出 {{ selMonth.expenseText }}</text>
+					</view>
+					<view class="tip2-item">
+						<view class="lg-dot lg-dot-in"></view>
+						<text class="tip2-t">收入 {{ selMonth.incomeText }}</text>
+					</view>
+				</view>
+				<view class="chart">
+					<view v-for="(m, index) in series" :key="m.ym" class="grp" :class="{ 'grp-dim': index !== selIdx }" @click="pickMonth(index)">
+						<view class="bar-ex" :style="{ height: m.exPct + '%' }"></view>
+						<view class="bar-in" :style="{ height: m.inPct + '%' }"></view>
+					</view>
+				</view>
+				<view class="xs">
+					<text v-for="(m, index) in series" :key="m.ym" class="x" :class="{ 'x-cur': index === selIdx }">{{ m.shortLabel }}</text>
+				</view>
+			</view>
+		</view>
+	</scroll-view>
+</template>
+
+<script setup>
+	import { ref, computed } from 'vue'
+	import { billRevision } from '@/common/bills.js'
+	import { aggregateMonth, aggregateSeries } from '@/common/bills-repo.js'
+	import { catByKey } from '@/common/cats.js'
+	import { pad2, formatMoney } from '@/common/utils.js'
+
+	// 报表页：全部数据来自账单仓储（common/bills-repo.js）的按月聚合。
+	// 分类占比用横向占比条（纯 view，蒸汽模式完全兼容）；趋势以所选月份为末月展示近 6 个月。
+	// billRevision 是账单数据的响应式版本号：记账/删除/清空后本页自动刷新。
+
+	const PALETTE = ['#6D3AF0', '#F472B6', '#38D9A9', '#FF9F43', '#8B5CF6', '#A0A3B1']
+
+	// ===== 年月选择 =====
+	const now = new Date()
+	const year = ref(now.getFullYear())
+	const month = ref(now.getMonth() + 1)
+	const monthLabel = computed(() => year.value + '年' + month.value + '月')
+	const ym = computed(() => year.value + '-' + pad2(month.value))
+	const pickerValue = computed(() => ym.value)
+
+	const onMonthPick = (e) => {
+		const v = e.detail && e.detail.value ? String(e.detail.value).split('-') : []
+		if (v.length >= 2) {
+			year.value = parseInt(v[0])
+			month.value = parseInt(v[1])
+			selIdx.value = 5
+		}
+	}
+
+	// ===== 支出/收入切换 =====
+	const seg = ref(0)
+	const setSeg = (v) => {
+		seg.value = v
+	}
+
+	// ===== 金额展示：≥1 万换算成「万」（与配置页口径一致） =====
+	const fmtAmount = (n) => {
+		const sign = n < 0 ? '-' : ''
+		const abs = Math.abs(n)
+		if (abs >= 10000) {
+			let str = (abs / 10000).toFixed(1)
+			if (str.length > 2 && str.substring(str.length - 2) === '.0') {
+				str = str.substring(0, str.length - 2)
+			}
+			return sign + '¥' + str + '万'
+		}
+		return sign + '¥' + formatMoney(abs)
+	}
+
+	// ===== 月度聚合 =====
+	const agg = computed(() => {
+		billRevision.value // 依赖账单版本号，数据变化后重算
+		return aggregateMonth(ym.value)
+	})
+
+	const heroAmount = computed(() => fmtAmount(seg.value === 0 ? agg.value.expense : agg.value.income))
+	const heroSubAmount = computed(() => fmtAmount(seg.value === 0 ? agg.value.income : agg.value.expense))
+	const heroBalance = computed(() => fmtAmount(agg.value.balance))
+
+	// 分类占比：前 5 名 + 其余合并为「其他」
+	const cats = computed(() => {
+		billRevision.value
+		const list = seg.value === 0 ? agg.value.expenseByCat : agg.value.incomeByCat
+		const total = seg.value === 0 ? agg.value.expense : agg.value.income
+		const out = []
+		let rest = 0
+		for (let i = 0; i < list.length; i++) {
+			if (i < 5) {
+				const c = list[i]
+				out.push({
+					key: c.key,
+					iconKey: c.key,
+					name: c.name,
+					pct: c.pct,
+					amountText: fmtAmount(c.amt),
+					color: PALETTE[i % PALETTE.length]
+				})
+			} else {
+				rest += list[i].amt
+			}
+		}
+		if (rest > 0) {
+			out.push({
+				key: 'rest',
+				iconKey: seg.value === 0 ? 'qita' : 'qita-in',
+				name: '其他',
+				pct: total > 0 ? Math.round((rest / total) * 1000) / 10 : 0,
+				amountText: fmtAmount(rest),
+				color: PALETTE[5]
+			})
+		}
+		return out
+	})
+
+	const catIcon = (key) => {
+		const c = catByKey[key]
+		return c != null ? c.icon : catByKey['qita'].icon
+	}
+	const catTint = (key) => {
+		const c = catByKey[key]
+		return c != null ? c.tint : catByKey['qita'].tint
+	}
+
+	// ===== 近 6 个月趋势（以所选月份为末月） =====
+	const series = computed(() => {
+		billRevision.value
+		const list = aggregateSeries(ym.value, 6)
+		let max = 1
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].income > max) max = list[i].income
+			if (list[i].expense > max) max = list[i].expense
+		}
+		const out = []
+		for (let i = 0; i < list.length; i++) {
+			const m = list[i]
+			out.push({
+				ym: m.ym,
+				label: m.label,
+				shortLabel: parseInt(m.ym.substring(5, 7)) + '月',
+				income: m.income,
+				expense: m.expense,
+				incomeText: fmtAmount(m.income),
+				expenseText: fmtAmount(m.expense),
+				exPct: Math.round((m.expense / max) * 100),
+				inPct: Math.round((m.income / max) * 100)
+			})
+		}
+		return out
+	})
+
+	const selIdx = ref(5)
+	const selMonth = computed(() => series.value[selIdx.value] || series.value[series.value.length - 1])
+	const pickMonth = (index) => {
+		selIdx.value = index
+	}
+</script>
+
+<style>
+	.rp-scroll {
+		flex: 1;
+	}
+
+	.rp {
+		padding: 20px 16px 20px;
+	}
+
+	/* 月份选择器 */
+	.month {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.month-btn {
+		height: 34px;
+		padding-left: 15px;
+		padding-right: 15px;
+		border-radius: 17px;
+		background-color: #FFFFFF;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E7E2F5;
+		flex-direction: row;
+		align-items: center;
+		box-shadow: 0 2px 8px rgba(87, 60, 160, 0.08);
+	}
+
+	.month-btn-text {
+		font-size: 15px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	/* 支出/收入切换 */
+	.seg {
+		margin-top: 14px;
+		height: 38px;
+		border-radius: 19px;
+		background-color: #EDE9F8;
+		flex-direction: row;
+		padding: 3px;
+	}
+
+	.seg-item {
+		flex: 1;
+		border-radius: 16px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.seg-on {
+		background-color: #FFFFFF;
+		box-shadow: 0 2px 6px rgba(87, 60, 160, 0.12);
+	}
+
+	.seg-t {
+		font-size: 13px;
+		color: #6E6B85;
+	}
+
+	.seg-t-on {
+		color: #6D3AF0;
+		font-weight: 700;
+	}
+
+	/* 总览紫卡 */
+	.hero {
+		margin-top: 14px;
+		height: 164px;
+		border-radius: 24px;
+		position: relative;
+	}
+
+	.hero-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.hero-body {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		padding: 18px 20px 14px;
+	}
+
+	.hero-k {
+		font-size: 13px;
+		color: rgba(255, 255, 255, 0.88);
+	}
+
+	.hero-v {
+		font-size: 32px;
+		font-weight: 800;
+		color: #FFFFFF;
+		line-height: 40px;
+		margin-top: 6px;
+	}
+
+	.hero-split {
+		position: absolute;
+		left: 20px;
+		right: 20px;
+		bottom: 14px;
+		flex-direction: row;
+		padding-top: 13px;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: rgba(255, 255, 255, 0.28);
+	}
+
+	.hero-c {
+		flex: 1;
+	}
+
+	.hero-c2 {
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: rgba(255, 255, 255, 0.28);
+		padding-left: 18px;
+	}
+
+	.hero-ck {
+		font-size: 12px;
+		color: rgba(255, 255, 255, 0.88);
+	}
+
+	.hero-cm {
+		font-size: 16px;
+		font-weight: 700;
+		color: #FFFFFF;
+		margin-top: 4px;
+	}
+
+	/* 白卡通用 */
+	.card {
+		margin-top: 14px;
+		background-color: #FFFFFF;
+		border-radius: 20px;
+		padding: 16px;
+		box-shadow: 0 6px 20px rgba(87, 60, 160, 0.08);
+	}
+
+	.card-hd {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.card-title {
+		font-size: 15px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.card-sub {
+		font-size: 11px;
+		color: #9A97B0;
+	}
+
+	/* 分类占比行 */
+	.cat-row {
+		margin-top: 14px;
+	}
+
+	.cat-hd {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.cat-ic {
+		width: 26px;
+		height: 26px;
+		border-radius: 8px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cat-img {
+		width: 15px;
+		height: 15px;
+	}
+
+	.cat-name {
+		flex: 1;
+		margin-left: 9px;
+		font-size: 13px;
+		font-weight: 600;
+		color: #232238;
+	}
+
+	.cat-pct {
+		font-size: 12px;
+		font-weight: 700;
+		color: #6D3AF0;
+		margin-right: 8px;
+	}
+
+	.cat-amt {
+		font-size: 12px;
+		font-weight: 700;
+		color: #1A1B2E;
+	}
+
+	.bar-track {
+		margin-top: 7px;
+		height: 8px;
+		border-radius: 4px;
+		background-color: #F1EEFA;
+	}
+
+	.bar-fill {
+		height: 8px;
+		border-radius: 4px;
+	}
+
+	.empty {
+		padding-top: 18px;
+		padding-bottom: 10px;
+		align-items: center;
+	}
+
+	.empty-t {
+		font-size: 12px;
+		color: #9A97B0;
+	}
+
+	/* 选中月数据条 */
+	.tip2 {
+		margin-top: 12px;
+		background-color: #F7F5FC;
+		border-radius: 8px;
+		padding: 8px 10px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.tip2-m {
+		font-size: 12px;
+		font-weight: 700;
+		color: #232238;
+		margin-right: 12px;
+	}
+
+	.tip2-item {
+		flex-direction: row;
+		align-items: center;
+		margin-right: 12px;
+	}
+
+	.tip2-t {
+		font-size: 11px;
+		color: #6E6B85;
+		margin-left: 5px;
+	}
+
+	.lg-dot {
+		width: 9px;
+		height: 9px;
+		border-radius: 3px;
+		margin-right: 5px;
+	}
+
+	.lg-dot-ex {
+		background-color: #6D3AF0;
+	}
+
+	.lg-dot-in {
+		background-color: #F472B6;
+	}
+
+	.chart {
+		flex-direction: row;
+		align-items: flex-end;
+		justify-content: space-between;
+		height: 110px;
+		margin-top: 14px;
+		padding-left: 4px;
+		padding-right: 4px;
+	}
+
+	.grp {
+		flex-direction: row;
+		align-items: flex-end;
+		height: 100%;
+	}
+
+	.grp-dim {
+		opacity: 0.4;
+	}
+
+	/* 胶囊柱：单值圆角（多值圆角在蒸汽模式渲染有锯齿），12px 宽保证高分屏平滑 */
+	.bar-ex {
+		width: 12px;
+		border-radius: 6px;
+		background-color: #6D3AF0;
+		margin-right: 4px;
+	}
+
+	.bar-in {
+		width: 12px;
+		border-radius: 6px;
+		background-color: #F472B6;
+	}
+
+	.xs {
+		flex-direction: row;
+		justify-content: space-between;
+		margin-top: 8px;
+		padding-left: 4px;
+		padding-right: 4px;
+	}
+
+	.x {
+		width: 26px;
+		text-align: center;
+		font-size: 10px;
+		color: #9A97B0;
+	}
+
+	.x-cur {
+		color: #6D3AF0;
+		font-weight: 700;
+	}
+</style>
