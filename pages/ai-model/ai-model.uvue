@@ -459,6 +459,8 @@
 		formTestMsg.value = ''
 	}
 	const requestTest = (providerKey, baseURL, model, apiKey, onResult) => {
+		// Key 去首尾空白：手动输入/粘贴时带换行或空格会导致厂商返回 401
+		const cleanKey = String(apiKey == null ? '' : apiKey).trim()
 		// 地址规范化：去掉尾部斜杠，避免拼出 //chat/completions
 		const base = String(baseURL).replace(/\/+$/, '')
 		let requestUrl = base + '/chat/completions'
@@ -468,33 +470,65 @@
 		const basePath = base.replace(/^https?:\/\/[^/]+/, '')
 		requestUrl = '/ai-proxy/' + providerKey + basePath + '/chat/completions'
 		// #endif
-		uni.request({
-			url: requestUrl,
-			method: 'POST',
-			timeout: 15000,
-			header: {
-				'Content-Type': 'application/json',
-				'Authorization': 'Bearer ' + apiKey
-			},
-			data: {
-				model: model,
-				messages: [{ role: 'user', content: '你好' }],
-				max_tokens: 4,
-				stream: false
-			},
+		// 看门狗：鸿蒙端 uni.request 不支持 timeout 参数（官方兼容性表未列 HarmonyOS），
+		// 请求异常挂起时 success/fail 都不会回调。本地计时兜底：超时后复位并提示；
+		// 晚到的回调因 settled 被忽略
+		let settled = false
+		const finish = (ok, msg) => {
+			if (settled) return
+			settled = true
+			clearTimeout(watchdog)
+			uni.hideLoading()
+			// toast 是任何端都看得到的反馈；行内消息是完整详情
+			uni.showToast({ title: msg, icon: 'none' })
+			onResult(ok, msg)
+		}
+		const watchdog = setTimeout(() => {
+			finish(false, '✗ 连接超时：15 秒无响应，请检查网络后重试')
+		}, 15000)
+		uni.showLoading({ title: '正在测试连接…' })
+		try {
+			uni.request({
+				url: requestUrl,
+				method: 'POST',
+				timeout: 15000,
+				header: {
+					'Content-Type': 'application/json',
+					'Authorization': 'Bearer ' + cleanKey
+				},
+				data: {
+					model: model,
+					messages: [{ role: 'user', content: '你好' }],
+					max_tokens: 4,
+					stream: false
+				},
 			success: (res) => {
 				const sec = ((Date.now() - startTs) / 1000).toFixed(1)
-				if (res.statusCode === 200 && res.data != null && res.data.choices != null) {
-					onResult(true, '✓ 连接成功 · ' + model + ' 可用（耗时 ' + sec + 's）')
+				// 鸿蒙端 dataType 参数未支持（官方兼容性表标注 x），JSON 响应可能以字符串返回；
+				// 对话层用的是 arraybuffer + 手动解析所以不受影响，这里两种形态都按对象处理
+				let body = res.data
+				if (typeof body === 'string') {
+					try {
+						body = JSON.parse(body)
+					} catch (e) {
+						body = null
+					}
+				}
+				if (res.statusCode === 200 && body != null && body.choices != null) {
+					finish(true, '✓ 连接成功 · ' + model + ' 可用（耗时 ' + sec + 's）')
 				} else {
-					const msg = res.data != null && res.data.error != null && res.data.error.message != null ? res.data.error.message : ''
-					onResult(false, '✗ 连接失败：HTTP ' + res.statusCode + (msg === '' ? '' : ' · ' + msg))
+					const msg = body != null && body.error != null && body.error.message != null ? body.error.message : ''
+					finish(false, '✗ 连接失败：HTTP ' + res.statusCode + (msg === '' ? '' : ' · ' + msg))
 				}
 			},
-			fail: (err) => {
-				onResult(false, '✗ 网络错误：' + (err.errMsg != null ? err.errMsg : '请检查网络与接口地址'))
-			}
-		})
+				fail: (err) => {
+					const errMsg = err != null && err.errMsg != null && err.errMsg !== '' ? err.errMsg + (err.errCode != null ? '（errCode ' + err.errCode + '）' : '') : '请检查网络与接口地址'
+					finish(false, '✗ 网络错误：' + errMsg)
+				}
+			})
+		} catch (e) {
+			finish(false, '✗ 请求发起失败：' + (e != null && e.message != null ? e.message : String(e)))
+		}
 	}
 	let startTs = 0
 	const onTest = () => {
@@ -536,13 +570,15 @@
 			return
 		}
 		const testedAt = nowStamp()
+		// Key 统一去首尾空白后再入库，避免粘贴带换行导致 401
+		const cleanKey = formApiKey.value.trim()
 		if (editId.value !== '') {
 			updateModel(editId.value, {
 				providerKey: formProviderKey.value,
 				providerName: formProvider.value.name,
 				model: formModel.value,
 				baseURL: formBaseURL.value.replace(/\/+$/, ''),
-				apiKey: formApiKey.value,
+				apiKey: cleanKey,
 				remark: formRemark.value.trim(),
 				testedAt: testedAt
 			})
@@ -554,7 +590,7 @@
 				providerName: formProvider.value.name,
 				model: formModel.value,
 				baseURL: formBaseURL.value.replace(/\/+$/, ''),
-				apiKey: formApiKey.value,
+				apiKey: cleanKey,
 				remark: formRemark.value.trim(),
 				testedAt: testedAt
 			}, formRole.value)

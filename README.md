@@ -62,6 +62,22 @@
 
 **iOS / 鸿蒙**：iOS 需 Mac + Xcode + 开发者账号；鸿蒙需 DevEco Studio 与鸿蒙基座，导出与备份暂不支持（会提示「敬请期待」）。
 
+## 打包
+
+纯前端应用，打包后不需要任何服务器，安装到手机即可离线使用（账单只存在手机本地）。
+
+| 平台 | 方式 | 产物 | 装到手机 |
+|---|---|---|---|
+| Android | 云打包 | APK | 传到手机直接安装（或 `adb install`） |
+| iOS | 云打包（需 Apple 证书） | IPA | 设备 UDID 加入描述文件后安装；或走 TestFlight |
+| 鸿蒙 | 本地打包（需 DevEco Studio） | .app / .hap | 官方不支持侧载，自用走调试签名安装 |
+
+**Android**：「发行 → App-Android/iOS-云打包」→ 勾选 Android(apk) → 填包名与证书（测试可用云证书，发布用自有 keystore）→ 打包，云端完成后控制台给出下载地址。首次安装需允许「安装未知来源应用」；覆盖升级要保持包名与证书一致。
+
+**iOS**：「发行 → App-Android/iOS-云打包」→ 勾选 iOS，填 Bundle ID 并勾「支持 iPhone」→ 填 Apple 私钥证书（.p12）、密码与描述文件（Profile）。云打包不需要 Mac；描述文件里要包含目标设备的 UDID 才能装到那台手机上，可用 Apple Configurator 或第三方工具安装 IPA。
+
+**鸿蒙**：安装 DevEco Studio 并在 HBuilderX「工具 → 设置 → 运行配置」里指定其路径 → 在 AGC 创建应用、申请证书并配置到 manifest 的 app-harmony → 「发行 → App-Harmony-本地打包」，产物在 `unpackage/dist/build/app-harmony`。鸿蒙和 iOS 一样不支持侧载：自用或内测把手机 UDID 录入证书后，开启开发者模式连接电脑，用「运行 → 运行到鸿蒙」直接安装；对外分发走 AGC 应用测试或应用市场。
+
 ## 预览
 
 <table align="center" width="100%">

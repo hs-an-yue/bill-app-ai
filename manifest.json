@@ -49,13 +49,27 @@
 		"distribute": {
 			"modules": {},
 			"icons": {
-				"hdpi": "D:/工具/zhang_logo.png",
-				"xhdpi": "D:/工具/zhang_logo.png",
-				"xxhdpi": "D:/工具/zhang_logo.png",
-				"xxxhdpi": "D:/工具/zhang_logo.png"
+				"hdpi": "assets/zhang_logo.png",
+				"xhdpi": "assets/zhang_logo.png",
+				"xxhdpi": "assets/zhang_logo.png",
+				"xxxhdpi": "assets/zhang_logo.png"
 			},
 			"splashScreens": {
-				"default": {}
+				"default": {
+					"xhdpi": "assets/zhang_logo.png",
+					"xxhdpi": "assets/zhang_logo.png",
+					"xxxhdpi": "assets/zhang_logo.png"
+				},
+				"icon": {
+					"xhdpi": "assets/zhang_logo.png",
+					"xxhdpi": "assets/zhang_logo.png",
+					"xxxhdpi": "assets/zhang_logo.png"
+				},
+				"brand": {
+					"xhdpi": "assets/zhang_logo.png",
+					"xxhdpi": "assets/zhang_logo.png",
+					"xxxhdpi": "assets/zhang_logo.png"
+				}
 			}
 		}
 	},
